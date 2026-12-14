@@ -1,6 +1,6 @@
 //! One-time pairing codes.
 //!
-//! `imsg-server pair` writes `state_dir/pairing.json` with the code's SHA-256. When a phone
+//! `mm-server pair` writes `state_dir/pairing.json` with the code's SHA-256. When a phone
 //! connects with ROLE_PAIR, the running server checks the code, deletes the file, and issues the
 //! phone its own token. A code expires after 15 minutes and is burned after 5 wrong attempts.
 
@@ -112,7 +112,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("imsg-pair-{}-{}", name, std::process::id()));
+        let d = std::env::temp_dir().join(format!("mm-pair-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

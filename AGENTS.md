@@ -1,4 +1,4 @@
-# imsg-server
+# mm-server
 
 ## Git
 

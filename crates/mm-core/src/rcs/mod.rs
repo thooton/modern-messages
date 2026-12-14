@@ -1,11 +1,11 @@
-//! Google RCS (Tachygram) provider backend for `imsg-server`.
+//! Google RCS (Tachygram) provider backend for `mm-server`.
 //!
 //! Speaks Tachygram HTTP/2 gRPC (`instantmessaging-pa-*.googleapis.com:443`) + Copper HTTP FT
-//! (`rcs-copper-optimized-us.googleapis.com`) and translates seamlessly to/from `imsg-server`'s
+//! (`rcs-copper-optimized-us.googleapis.com`) and translates seamlessly to/from `mm-server`'s
 //! standard `AppBody` + `MediaStore` pipeline.
 //!
 //! RCS message IDs and group GUIDs are namespaced with the `"rcs:"` prefix so Apple iMessage
-//! and Google RCS can coexist in the same `imsg-server` and phone database with zero collisions.
+//! and Google RCS can coexist in the same `mm-server` and phone database with zero collisions.
 
 pub mod copper;
 pub mod cpim;
@@ -1960,7 +1960,7 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
             handle
                 .set_status(false, REG_STATE_NEEDS_PHONE, "Waiting for RCS credentials")
                 .await;
-            info!("[rcs] no credentials yet; run `imsg-server rcs-import` or sync from phone");
+            info!("[rcs] no credentials yet; run `mm-server rcs-import` or sync from phone");
             if reload_rx.recv().await.is_none() {
                 return Ok(());
             }

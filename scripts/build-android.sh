@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Cross-compiles `crates/imsg-android` (`libimsg_core.so`) for the Sonim XP3800
+# Cross-compiles `crates/mm-android` (`libmm_core.so`) for the Sonim XP3800
 # (armv7-linux-androideabi, Android 8.1 / API 27) and strips debug symbols.
 #
 # Usage:
 #   ANDROID_NDK_ROOT=/path/to/ndk bash scripts/build-android.sh [output_so_path]
 #
-# Optional: pass a destination path (e.g. ../wave_packages/mods/messages/build/native/arm/libimsg_core.so)
+# Optional: pass a destination path (e.g. ../wave_packages/mods/messages/build/native/arm/libmm_core.so)
 # to copy the stripped library directly into a wave_packages build tree.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -58,10 +58,10 @@ unset OPENSSL_DIR OPENSSL_NO_VENDOR OPENSSL_STATIC || true
 
 rustup target list --installed | grep -qx "$TARGET" || rustup target add "$TARGET"
 
-cargo build --release -j "${CARGO_BUILD_JOBS:-4}" -p imsg-android --target "$TARGET"
+cargo build --release -j "${CARGO_BUILD_JOBS:-4}" -p mm-android --target "$TARGET"
 
-SRC="target/$TARGET/release/libimsg_core.so"
-OUT="${1:-target/$TARGET/release/libimsg_core.stripped.so}"
+SRC="target/$TARGET/release/libmm_core.so"
+OUT="${1:-target/$TARGET/release/libmm_core.stripped.so}"
 mkdir -p "$(dirname "$OUT")"
 cp "$SRC" "$OUT"
 "$LLVM_BIN/llvm-strip${EXE}" --strip-unneeded "$OUT"

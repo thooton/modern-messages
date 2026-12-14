@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Export Scytale Signal identity key + prekeys from Google Messages `bugle_db`
-into JSON suitable for `imsg-server rcs-import --xml <prov.xml> --e2ee-json <out.json>`.
+into JSON suitable for `mm-server rcs-import --xml <prov.xml> --e2ee-json <out.json>`.
 
 Never prints private key material to stdout. Output file is written mode 0600 on Unix.
 """

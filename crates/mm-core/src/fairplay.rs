@@ -195,7 +195,7 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
-            "imsg_fairplay_{}_{}_{}",
+            "mm_fairplay_{}_{}_{}",
             tag,
             std::process::id(),
             rand::random::<u32>()
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn missing_dir_is_empty() {
-        let d = std::env::temp_dir().join("imsg_fairplay_does_not_exist");
+        let d = std::env::temp_dir().join("mm_fairplay_does_not_exist");
         assert!(load_dir(&d).unwrap().is_empty());
     }
 

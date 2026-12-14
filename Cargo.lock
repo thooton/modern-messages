@@ -2111,90 +2111,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb56e1aa765b4b4f3aadfab769793b7087bb03a4ea4920644a6d238e2df5b9ed"
 
 [[package]]
-name = "imsg-android"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "anyhow",
- "async-trait",
- "imsg-core",
- "jni",
- "log",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "imsg-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "h2",
- "hex",
- "hmac 0.12.1",
- "http",
- "keystore",
- "log",
- "mls-rs",
- "mls-rs-core",
- "mls-rs-crypto-rustcrypto",
- "openssl",
- "p256 0.13.2",
- "plist",
- "rand 0.8.5",
- "reqwest",
- "rustls 0.23.38",
- "rustls-pemfile 2.2.0",
- "rustpush",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "tokio",
- "tokio-rustls 0.26.4",
- "uuid",
- "webpki-roots",
- "zeroize",
-]
-
-[[package]]
-name = "imsg-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "clap",
- "env_logger 0.11.9",
- "futures-util",
- "hex",
- "hmac 0.12.1",
- "hyper",
- "imsg-core",
- "log",
- "rand 0.8.5",
- "reqwest",
- "rustls 0.23.38",
- "rustls-pemfile 2.2.0",
- "rustpush",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "socket2",
- "subtle",
- "tokio",
- "tokio-rustls 0.26.4",
- "tokio-tungstenite",
- "toml",
- "uuid",
-]
-
-[[package]]
 name = "indexmap"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2756,6 +2672,90 @@ dependencies = [
  "mls-rs-core",
  "thiserror 2.0.12",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "mm-android"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "anyhow",
+ "async-trait",
+ "jni",
+ "log",
+ "mm-core",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "mm-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "h2",
+ "hex",
+ "hmac 0.12.1",
+ "http",
+ "keystore",
+ "log",
+ "mls-rs",
+ "mls-rs-core",
+ "mls-rs-crypto-rustcrypto",
+ "openssl",
+ "p256 0.13.2",
+ "plist",
+ "rand 0.8.5",
+ "reqwest",
+ "rustls 0.23.38",
+ "rustls-pemfile 2.2.0",
+ "rustpush",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tokio",
+ "tokio-rustls 0.26.4",
+ "uuid",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "mm-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "clap",
+ "env_logger 0.11.9",
+ "futures-util",
+ "hex",
+ "hmac 0.12.1",
+ "hyper",
+ "log",
+ "mm-core",
+ "rand 0.8.5",
+ "reqwest",
+ "rustls 0.23.38",
+ "rustls-pemfile 2.2.0",
+ "rustpush",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "socket2",
+ "subtle",
+ "tokio",
+ "tokio-rustls 0.26.4",
+ "tokio-tungstenite",
+ "toml",
+ "uuid",
 ]
 
 [[package]]

@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn atomic_save_and_outbox_ops() {
         let dir = std::env::temp_dir().join(format!(
-            "imsg_state_test_{}_{}",
+            "mm_state_test_{}_{}",
             std::process::id(),
             TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

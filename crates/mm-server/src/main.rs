@@ -9,14 +9,14 @@ use crate::push::{Hub, IncomingClientMsg};
 use crate::relay::RelayHub;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use imsg_core::apple;
-use imsg_core::body::{
+use mm_core::apple;
+use mm_core::body::{
     self, AppBody, REG_STATE_NEEDS_PHONE, REG_STATE_OK, SETUP_NEED_SIM, SETUP_READY,
     SETUP_WAITING_SMS,
 };
-use imsg_core::rcs;
-use imsg_core::router;
-use imsg_core::sink::{MessageSink, RelayStatusSource};
+use mm_core::rcs;
+use mm_core::router;
+use mm_core::sink::{MessageSink, RelayStatusSource};
 use log::{info, warn};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(name = "imsg-server", version, about = "iMessage bridge server for flip phones")]
+#[command(name = "mm-server", version, about = "Modern Messages (iMessage and RCS) bridge server for flip phones")]
 struct Cli {
     /// Path to config.toml
     #[arg(short, long, default_value = "config.toml", global = true)]
@@ -169,12 +169,12 @@ fn echo_reg_info(
 /// A test attachment as an iPhone would send it: a 3024x4032 HEIC-sized photo (JPEG here), a
 /// HEVC-free MOV clip, a CAF voice message, or a transparent PNG sticker.
 fn echo_media(hub: &Arc<Hub>, kind: &str) -> anyhow::Result<body::InAttachment> {
-    let dir = std::env::temp_dir().join(format!("imsg-echo-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("mm-echo-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir)?;
     if kind == "file" {
         // A document with no preview: the phone downloads the original on demand.
         let out = dir.join("Report 2026.pdf");
-        let mut data = b"%PDF-1.4\n% imsg-server echo test file\n".to_vec();
+        let mut data = b"%PDF-1.4\n% mm-server echo test file\n".to_vec();
         data.resize(150 * 1024, b' ');
         data.extend_from_slice(b"\n%%EOF\n");
         std::fs::write(&out, &data)?;
@@ -676,7 +676,7 @@ async fn run_echo_backend(
 async fn run_server(cfg: Config, no_apple: bool) -> Result<()> {
     if let Some(legacy) = &cfg.relay {
         if legacy.host.is_some() || legacy.code.is_some() {
-            warn!("ignoring legacy [relay] host/code in config.toml; imsg-server uses its built-in relay");
+            warn!("ignoring legacy [relay] host/code in config.toml; mm-server uses its built-in relay");
         }
     }
 
@@ -687,7 +687,7 @@ async fn run_server(cfg: Config, no_apple: bool) -> Result<()> {
     if let Some(code) = relay.provider_code() {
         info!("built-in relay ready (locked provider code {})", code);
     } else {
-        info!("built-in relay ready; run `imsg-server relay-url` to configure OpenBubbles/relayserver on your iPhone");
+        info!("built-in relay ready; run `mm-server relay-url` to configure OpenBubbles/relayserver on your iPhone");
     }
 
     let (incoming_tx, incoming_rx) = mpsc::channel::<IncomingClientMsg>(256);
@@ -747,10 +747,10 @@ async fn run_server(cfg: Config, no_apple: bool) -> Result<()> {
     }
 }
 
-/// True if an `imsg-server` instance is already running for `cfg.state_dir`.
+/// True if an `mm-server` instance is already running for `cfg.state_dir`.
 ///
 /// Uses a Unix domain socket in `state_dir` rather than probing `listen_addrs`, so another service
-/// occupying port 443 (like nginx or caddy) is never mistaken for a running `imsg-server`.
+/// occupying port 443 (like nginx or caddy) is never mistaken for a running `mm-server`.
 fn already_running(cfg: &Config) -> bool {
     already_running_in(&cfg.state_dir)
 }
@@ -785,7 +785,7 @@ fn acquire_instance_lock(state_dir: &std::path::Path) -> Result<InstanceLock> {
     let path = instance_sock_path(state_dir);
     if std::os::unix::net::UnixStream::connect(&path).is_ok() {
         anyhow::bail!(
-            "imsg-server is already running for {}",
+            "mm-server is already running for {}",
             state_dir.display()
         );
     }
@@ -860,7 +860,7 @@ async fn main() -> Result<()> {
             println!("Wrote {}", cli.config.display());
             print_relay_instructions(&cfg, &relay);
             println!();
-            println!("Next: point OpenBubbles/relayserver at the URL above, then run `imsg-server pair`.");
+            println!("Next: point OpenBubbles/relayserver at the URL above, then run `mm-server pair`.");
         }
         Commands::RelayUrl => {
             let cfg = Config::load(&cli.config)?;
@@ -880,7 +880,7 @@ async fn main() -> Result<()> {
             if already_running(&cfg) {
                 println!("The running server will pick it up.");
             } else {
-                println!("Starting the server; keep this running (or run `imsg-server run` as a service).");
+                println!("Starting the server; keep this running (or run `mm-server run` as a service).");
                 println!();
                 run_server(cfg, no_apple).await?;
             }
@@ -986,7 +986,7 @@ mod tests {
     #[tokio::test]
     async fn instance_lock_detects_running_server_and_cleans_up() {
         let dir = std::env::temp_dir().join(format!(
-            "imsg_lock_test_{}_{}",
+            "mm_lock_test_{}_{}",
             std::process::id(),
             rand::random::<u32>()
         ));

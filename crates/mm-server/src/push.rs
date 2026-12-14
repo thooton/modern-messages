@@ -2,17 +2,17 @@ use crate::config::{Config, WakeupConfig};
 use crate::relay::RelayHub;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use imsg_core::body::AppBody;
-use imsg_core::media::MediaStore;
-use imsg_core::proto::{
+use mm_core::body::AppBody;
+use mm_core::media::MediaStore;
+use mm_core::proto::{
     bye_reason_name, read_frame, read_frame_max, write_frame, Frame, ACK_TIMEOUT_S, BYE_AUTH_FAILED,
     BYE_BAD_VERSION, BYE_PROTOCOL_ERROR, BYE_REPLACED, BYE_SERVER_SHUTDOWN, FALLBACK_INTERVAL_S,
     FRAME_HELLO, MAX_HANDSHAKE_PAYLOAD_LEN, MEDIA_CHUNK_LEN, PONG_TIMEOUT_S, PROBE_SERVER_IDLE_S,
     PROTOCOL_VERSION, ROLE_MAIN, ROLE_MEDIA, ROLE_PAIR, ROLE_PROBE,
 };
-pub use imsg_core::sink::IncomingClientMsg;
-use imsg_core::sink::MessageSink;
-use imsg_core::state::ClientState;
+pub use mm_core::sink::IncomingClientMsg;
+use mm_core::sink::MessageSink;
+use mm_core::state::ClientState;
 use log::{debug, info, warn};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use sha2::{Digest, Sha256};
@@ -894,7 +894,7 @@ where
                 Frame::MediaGet { id, full, offset } => {
                     let variant = match media.variant(&id, full).await {
                         Ok(v) => v,
-                        Err(e) if imsg_core::media::is_try_later(&e) => {
+                        Err(e) if mm_core::media::is_try_later(&e) => {
                             // MEDIA_ERR would make the phone give up on the attachment for good
                             // ("couldn't download"); a closed connection makes it try again later.
                             warn!(
@@ -1297,7 +1297,7 @@ mod tests {
     /// that would happen again; Apple not being reachable closes the connection instead.
     #[tokio::test]
     async fn media_get_answers_permanent_failures_and_closes_on_retryable_ones() {
-        let dir = std::env::temp_dir().join(format!("imsg-push-media-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mm-push-media-{}", uuid::Uuid::new_v4()));
         let media = Arc::new(MediaStore::new(&dir, Some("/nonexistent/ffmpeg"), 1).unwrap());
         let att = rustpush::Attachment {
             a_type: rustpush::AttachmentType::MMCS(rustpush::MMCSFile {

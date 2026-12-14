@@ -33,15 +33,15 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
           mkdir -p dist/stage
-          cp target/release/imsg-server LICENSE README.md dist/stage/
-          tar -C dist/stage -czf dist/imsg-server-linux-x86_64.tar.gz imsg-server LICENSE README.md
-          (cd dist && sha256sum imsg-server-linux-x86_64.tar.gz > imsg-server-linux-x86_64.tar.gz.sha256)
+          cp target/release/mm-server LICENSE README.md dist/stage/
+          tar -C dist/stage -czf dist/mm-server-linux-x86_64.tar.gz mm-server LICENSE README.md
+          (cd dist && sha256sum mm-server-linux-x86_64.tar.gz > mm-server-linux-x86_64.tar.gz.sha256)
       - name: Upload release artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: actions/upload-artifact@v4
         with:
-          name: imsg-server-linux-x86_64
-          path: dist/imsg-server-linux-x86_64.tar.gz*
+          name: mm-server-linux-x86_64
+          path: dist/mm-server-linux-x86_64.tar.gz*
 
   release:
     needs: build
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: imsg-server-linux-x86_64
+          name: mm-server-linux-x86_64
           path: dist
       - name: Publish rolling latest release
         env:
@@ -64,9 +64,9 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           notes="Rolling build from \`master\` (\`${short_sha}\`, version \`${version}\`)."
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest dist/imsg-server-linux-x86_64.tar.gz dist/imsg-server-linux-x86_64.tar.gz.sha256 --clobber
+            gh release upload latest dist/mm-server-linux-x86_64.tar.gz dist/mm-server-linux-x86_64.tar.gz.sha256 --clobber
             gh release edit latest --title "Latest" --notes "$notes" --latest
           else
-            gh release create latest dist/imsg-server-linux-x86_64.tar.gz dist/imsg-server-linux-x86_64.tar.gz.sha256 \
+            gh release create latest dist/mm-server-linux-x86_64.tar.gz dist/mm-server-linux-x86_64.tar.gz.sha256 \
               --title "Latest" --notes "$notes" --latest
           fi

@@ -1,6 +1,6 @@
-//! Transport-agnostic traits decoupling `imsg-core` from `imsg-server`'s TLS push hub,
+//! Transport-agnostic traits decoupling `mm-core` from `mm-server`'s TLS push hub,
 //! built-in relay server, and TOML config so the exact same engine runs on a Linux VPS
-//! and natively inside Android (`libimsg_core.so` on Sonim XP3800).
+//! and natively inside Android (`libmm_core.so` on Sonim XP3800).
 
 use crate::media::MediaStore;
 use anyhow::Result;

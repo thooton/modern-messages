@@ -78,8 +78,8 @@ pub fn enable_keepalive(stream: &tokio::net::TcpStream, peer: SocketAddr) {
     }
 }
 
-pub use imsg_core::sink::RelayStatus;
-use imsg_core::sink::RelayStatusSource;
+pub use mm_core::sink::RelayStatus;
+use mm_core::sink::RelayStatusSource;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ProviderStore {
@@ -1109,7 +1109,7 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "imsg_relay_test_{}_{}_{}",
+            "mm_relay_test_{}_{}_{}",
             tag,
             std::process::id(),
             rand::random::<u32>()

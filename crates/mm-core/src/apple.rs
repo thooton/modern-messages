@@ -36,6 +36,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
+// The key name the saved Apple identity is stored under (from when this was imsg-server); kept so
+// existing registrations still load.
 const IDENTITY_TAG: &str = "imsg-server";
 const MS_PER_DAY: u64 = 86_400_000;
 const RENEWAL_STEP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -2531,7 +2533,7 @@ mod tests {
     }
 
     fn store() -> Arc<MediaStore> {
-        let dir = std::env::temp_dir().join(format!("imsg-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mm-test-{}", Uuid::new_v4()));
         Arc::new(MediaStore::new(&dir, Some("/nonexistent/ffmpeg"), 1).unwrap())
     }
 
@@ -2676,7 +2678,7 @@ mod tests {
             provider_code: None,
             last_answered_ms: None,
         };
-        let dir = std::env::temp_dir().join(format!("imsg-apple-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mm-apple-test-{}", Uuid::new_v4()));
         let mut status = AppleStatusTracker::new(&dir, 7, &relay);
         status.state = REG_STATE_OK;
         status.auth_expires_at_ms = Some(now + 3650 * MS_PER_DAY);

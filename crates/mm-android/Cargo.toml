@@ -1,16 +1,16 @@
 [package]
-name = "imsg-android"
+name = "mm-android"
 version = "0.1.0"
 edition = "2021"
-description = "On-device Android JNI wrapper around imsg-core for Sonim XP3800 (armv7-linux-androideabi)"
+description = "On-device Android JNI wrapper around mm-core for Sonim XP3800 (armv7-linux-androideabi)"
 license = "AGPL-3.0-only"
 
 [lib]
-name = "imsg_core"
+name = "mm_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-imsg-core = { path = "../imsg-core" }
+mm-core = { path = "../mm-core" }
 async-trait = "0.1"
 anyhow = "1"
 jni = "0.21"

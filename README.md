@@ -1,6 +1,6 @@
-# imsg-server
+# mm-server
 
-An iMessage bridge for flip phones. The server talks to Apple through
+Modern Messages: an iMessage and RCS bridge for flip phones (formerly `imsg-server`). The server talks to Apple through
 [rustpush](https://github.com/OpenBubbles/rustpush), hosts its own registration relay on
 the same TLS port, and keeps a small, low-power TLS push connection open to each paired phone. The
 phone side ships in
@@ -47,12 +47,12 @@ What crosses the bridge:
 ## Install
 
 Prebuilt Linux x86_64 binaries are published on the
-[GitHub Releases](https://github.com/soupskin-b2/imsg-server/releases/latest) page:
+[GitHub Releases](https://github.com/thooton/mm-server/releases/latest) page:
 
 ```sh
-curl -fsSLO https://github.com/soupskin-b2/imsg-server/releases/latest/download/imsg-server-linux-x86_64.tar.gz
-tar -xzf imsg-server-linux-x86_64.tar.gz
-sudo install -m 755 imsg-server /usr/local/bin/imsg-server
+curl -fsSLO https://github.com/thooton/mm-server/releases/latest/download/mm-server-linux-x86_64.tar.gz
+tar -xzf mm-server-linux-x86_64.tar.gz
+sudo install -m 755 mm-server /usr/local/bin/mm-server
 ```
 
 ## Architecture: Reusable Core + Optional Bridge Server
@@ -61,32 +61,32 @@ This repository is a 3-crate Cargo workspace so the bridge server is completely 
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/imsg-core` | Reusable Apple iMessage + Google RCS (Tachygram) protocol engine, router, media store, and keepalive/power policy — no server socket or pairing code. Compiles for both Linux/Windows servers and ARMv7 Android. |
-| `crates/imsg-server` | Optional always-on bridge server binary: port 443 TLS push listener, multi-client `Hub`, built-in iPhone registration relay, pairing, and `/rcs-bootstrap/` APK distribution. |
-| `crates/imsg-android` | Thin JNI `cdylib` (`libimsg_core.so`) wrapping `imsg-core` directly inside `BMms` on the Sonim XP3800 (`armv7-linux-androideabi`, API 27). |
+| `crates/mm-core` | Reusable Apple iMessage + Google RCS (Tachygram) protocol engine, router, media store, and keepalive/power policy — no server socket or pairing code. Compiles for both Linux/Windows servers and ARMv7 Android. |
+| `crates/mm-server` | Optional always-on bridge server binary: port 443 TLS push listener, multi-client `Hub`, built-in iPhone registration relay, pairing, and `/rcs-bootstrap/` APK distribution. |
+| `crates/mm-android` | Thin JNI `cdylib` (`libmm_core.so`) wrapping `mm-core` directly inside `BMms` on the Sonim XP3800 (`armv7-linux-androideabi`, API 27). |
 
 In **Messages > Settings > Modern messaging**, iMessage and RCS each independently select **Off**, **Direct (on phone)**, or **Via bridge server**, so you can run all-direct, all-server, or hybrid (for example, iMessage via bridge server + RCS directly on the phone).
 
-### On-device keepalive & battery preservation (`imsg-core`)
+### On-device keepalive & battery preservation (`mm-core`)
 
 - **Apple APNs (`patches/rustpush-z-keepalive.patch`):** sends `SetState` (`0x14`) active/background hints and adaptively probes longer keepalive intervals (`300s -> 600s -> 900s -> 1200s -> 1500s`, up to 25 min) woken via Android `AlarmManager`.
-- **Google Tachyon RCS (`RcsPowerMode::PowerAware`):** Google's `ReceiveMessagesRequest` carries no keepalive negotiation field and sends ~10s server `Pong` frames. In Direct mode, `imsg-core` keeps `ReceiveMessages` open while the screen is on (and for 60s after sending) for instant delivery, then cleanly closes the stream when the screen turns off and uses `AlarmManager`-driven unary `PullMessages` wakeups (configurable 1–10 min, default 2 min) so the phone stays in deep sleep.
+- **Google Tachyon RCS (`RcsPowerMode::PowerAware`):** Google's `ReceiveMessagesRequest` carries no keepalive negotiation field and sends ~10s server `Pong` frames. In Direct mode, `mm-core` keeps `ReceiveMessages` open while the screen is on (and for 60s after sending) for instant delivery, then cleanly closes the stream when the screen turns off and uses `AlarmManager`-driven unary `PullMessages` wakeups (configurable 1–10 min, default 2 min) so the phone stays in deep sleep.
 
 ## Build
 
 ```sh
-git clone https://github.com/soupskin-b2/imsg-server
-cd imsg-server
+git clone https://github.com/thooton/mm-server
+cd mm-server
 scripts/setup.sh            # fetches and patches rustpush
-cargo build --release       # builds imsg-core + imsg-server (needs Rust, protoc and a C toolchain)
-sudo cp target/release/imsg-server /usr/local/bin/
+cargo build --release       # builds mm-core + mm-server (needs Rust, protoc and a C toolchain)
+sudo cp target/release/mm-server /usr/local/bin/
 ```
 
-To cross-compile the on-device Android JNI library (`libimsg_core.so`) for the Sonim XP3800 (ARMv7, API 27):
+To cross-compile the on-device Android JNI library (`libmm_core.so`) for the Sonim XP3800 (ARMv7, API 27):
 
 ```sh
 ANDROID_NDK_ROOT=/path/to/android-ndk bash scripts/build-android.sh \
-    ../wave_packages/mods/messages/build/native/arm/libimsg_core.so
+    ../wave_packages/mods/messages/build/native/arm/libmm_core.so
 ```
 
 rustpush is a git submodule; this repository does not include its code. `scripts/setup.sh` applies
@@ -96,9 +96,9 @@ and `patches/rustpush-z-keepalive.patch` (configurable APNs keepalive and `SetSt
 ## Set up
 
 ```sh
-sudo certbot certonly --standalone -d imsg.example.com
-sudo mkdir -p /var/lib/imsg-server && cd /var/lib/imsg-server
-sudo imsg-server init --domain imsg.example.com
+sudo certbot certonly --standalone -d mm.example.com
+sudo mkdir -p /var/lib/mm-server && cd /var/lib/mm-server
+sudo mm-server init --domain mm.example.com
 ```
 
 `init` writes `config.toml` (using the Let's Encrypt certificate paths for `--domain` unless you
@@ -106,7 +106,7 @@ pass `--cert` and `--key`), initializes the built-in relay credentials, and prin
 provider URL for `OpenBubbles/relayserver`:
 
 ```text
-wss://imsg.example.com/api/v1/provider?t=<token>
+wss://mm.example.com/api/v1/provider?t=<token>
 ```
 
 On the jailbroken iPhone (SSH into the phone as `root` or `mobile`), write `/var/mobile/config.json`
@@ -114,20 +114,20 @@ with that URL and restart the `relayserver` LaunchDaemon (`KeepAlive` restarts i
 when killed):
 
 ```sh
-printf '{"url":"wss://imsg.example.com/api/v1/provider?t=<token>","state":null}\n' > /var/mobile/config.json
+printf '{"url":"wss://mm.example.com/api/v1/provider?t=<token>","state":null}\n' > /var/mobile/config.json
 killall relayserver
 ```
 
 (Or reload it explicitly with `launchctl unload /Library/LaunchDaemons/dev.copper.relayserver.plist
 && launchctl load /Library/LaunchDaemons/dev.copper.relayserver.plist`.)
 
-You can print the URL again at any time with `sudo imsg-server relay-url`. When `relayserver`
+You can print the URL again at any time with `sudo mm-server relay-url`. When `relayserver`
 connects for the first time (or migrates from Beeper's relay), the built-in relay issues it a fresh
 code and secret automatically, `relayserver` saves them into `/var/mobile/config.json`, and
-`imsg-server` locks to that single provider.
+`mm-server` locks to that single provider.
 
-To activate a new device with Apple, `imsg-server` needs FairPlay certificates in
-`<apple_dir>/fairplay/` (by default `/var/lib/imsg-server/apple/fairplay/`). Put each certificate
+To activate a new device with Apple, `mm-server` needs FairPlay certificates in
+`<apple_dir>/fairplay/` (by default `/var/lib/mm-server/apple/fairplay/`). Put each certificate
 chain in `<name>.crt` (leaf first, then intermediates, ending at Apple Root CA; PEM or DER) with
 its private key beside it as `<name>.key` (PEM or DER), then restart. With several pairs, each
 activation picks one at random. They are loaded at startup, checked (key matches leaf, chain in
@@ -136,7 +136,7 @@ order), and only used for activation: an install that is already activated runs 
 Next, pair the flip phone:
 
 ```sh
-sudo imsg-server pair
+sudo mm-server pair
 ```
 
 `pair` prints a pairing code and starts the server. Both `init` and `pair` use `config.toml` in the
@@ -147,13 +147,13 @@ the server name and the code, and choose **Pair**. The phone then registers your
 it shows **iMessage is ready** when done.
 
 A code works once, expires after 15 minutes, and stops working after 5 wrong tries. Run
-`sudo imsg-server pair` in `/var/lib/imsg-server` again to pair another phone; if the server is
+`sudo mm-server pair` in `/var/lib/mm-server` again to pair another phone; if the server is
 already running (for example as the service below), it picks up the new code.
 
 ## Automatic renewal and recovery
 
 Apple's phone-number authentication certificate has a finite lifetime and can also be invalidated
-early (IDS error 6005). `imsg-server` handles both automatically:
+early (IDS error 6005). `mm-server` handles both automatically:
 
 - **Proactive renewal:** by default, 7 days before the phone auth certificate expires (`[renewal]
   lead_days = 7` in `config.toml`), the server asks the connected flip phone to perform the SMS
@@ -163,7 +163,7 @@ early (IDS error 6005). `imsg-server` handles both automatically:
 - **Automatic recovery:** if Apple returns IDS error 6005, the server immediately schedules SMS
   re-authentication and rebuilds the iMessage session once the phone completes it.
 - **Keep the iPhone provider online:** Apple IDS re-registration requests validation data from the
-  built-in relay. If the iPhone provider is offline, `imsg-server` retries automatically and
+  built-in relay. If the iPhone provider is offline, `mm-server` retries automatically and
   triggers an immediate re-registration as soon as the iPhone reconnects.
 
 Apple currently issues the phone auth certificate for 10 years, so in practice the SMS renewal runs
@@ -180,15 +180,15 @@ carrier). Some mobile plans charge per international SMS.
 Once the phone shows **iMessage is ready**, stop `pair` with Ctrl-C and install the service:
 
 ```ini
-# /etc/systemd/system/imsg-server.service
+# /etc/systemd/system/mm-server.service
 [Unit]
-Description=imsg-server
+Description=mm-server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-WorkingDirectory=/var/lib/imsg-server
-ExecStart=/usr/local/bin/imsg-server run
+WorkingDirectory=/var/lib/mm-server
+ExecStart=/usr/local/bin/mm-server run
 Restart=always
 
 [Install]
@@ -196,12 +196,27 @@ WantedBy=multi-user.target
 ```
 
 ```sh
-sudo systemctl enable --now imsg-server
+sudo systemctl enable --now mm-server
 ```
+
+### Upgrading from imsg-server
+
+Only the names changed: the binary, the service and the documented state folder are now
+`mm-server`, and the config file, state and Apple registration carry over as they are. Either
+keep the old folder (`WorkingDirectory=/var/lib/imsg-server`) or move it:
+
+```sh
+sudo systemctl disable --now imsg-server
+sudo mv /var/lib/imsg-server /var/lib/mm-server
+sudo rm /usr/local/bin/imsg-server /etc/systemd/system/imsg-server.service
+```
+
+Paths written into `config.toml` (`rcs_dir`, `apple_dir`, ...) still point at the old folder
+after a move; update them too. Paired phones keep working.
 
 ## Google RCS (Tachygram)
 
-`imsg-server` also includes a built-in Google RCS provider backend that shares the same TLS push
+`mm-server` also includes a built-in Google RCS provider backend that shares the same TLS push
 connection and binary protocol with Messages Improved. You can run Apple-only, RCS-only,
 or both Apple iMessage and Google RCS simultaneously (Messages Improved prefers iMessage when a
 recipient supports both, falls back to RCS for RCS-capable numbers, and uses carrier SMS/MMS
@@ -220,12 +235,12 @@ Supported RCS features:
   device's Scytale identity and prekeys are imported from `bugle_db`.
 - **Clean-device one-time setup + pure-HTTPS renewal**: Messages Improved bundles the OS-side
   `GmsCompatShim` directly in its Magisk module and downloads the 3 temporary Google bootstrap APKs
-  on demand from your paired `imsg-server` over authenticated TLS (`GET /rcs-bootstrap/<name>`).
+  on demand from your paired `mm-server` over authenticated TLS (`GET /rcs-bootstrap/<name>`).
   After first-time registration completes, Messages Improved uninstalls all temporary Google apps,
   deletes the downloaded APKs, and refreshes its rotating ACS/Tachygram tokens purely over HTTPS
   without Google Play Services installed.
 
-`imsg-server init` enables `[rcs]` automatically (`enabled = true`). You can adjust RCS settings in
+`mm-server init` enables `[rcs]` automatically (`enabled = true`). You can adjust RCS settings in
 `config.toml`:
 
 ```toml
@@ -234,8 +249,8 @@ enabled = true                 # set to false for RCS-only mode
 
 [rcs]
 enabled = true
-# rcs_dir = "/var/lib/imsg-server/rcs"
-# bootstrap_dir = "/var/lib/imsg-server/rcs/bootstrap"
+# rcs_dir = "/var/lib/mm-server/rcs"
+# bootstrap_dir = "/var/lib/mm-server/rcs/bootstrap"
 strip_media_metadata = true    # strip EXIF/GPS/XMP/IPTC/COM/video/audio metadata before upload
 sanitize_filenames = true      # replace local filenames with generic ones (photo.jpg, video.mp4)
 send_delivery_receipts = true  # IMDN delivered only; read/displayed receipts are never sent
@@ -244,7 +259,7 @@ send_delivery_receipts = true  # IMDN delivered only; read/displayed receipts ar
 ### Clean-device RCS setup (recommended)
 
 Because Google's proprietary APKs cannot be redistributed inside this repository, stage the 3
-genuine Google-signed ARM32 (`armeabi-v7a`) APKs once on your server. `imsg-server` verifies their
+genuine Google-signed ARM32 (`armeabi-v7a`) APKs once on your server. `mm-server` verifies their
 pinned SHA-256 hashes and serves them only to authenticated paired phones over port 443:
 
 | Filename | Package | Verified XP3800 build | Pinned SHA-256 |
@@ -256,18 +271,18 @@ pinned SHA-256 hashes and serves them only to authenticated paired phones over p
 Stage them from a local folder (or from your own HTTPS mirror):
 
 ```sh
-sudo imsg-server -c /var/lib/imsg-server/config.toml rcs-bootstrap import --dir /path/to/apks
+sudo mm-server -c /var/lib/mm-server/config.toml rcs-bootstrap import --dir /path/to/apks
 # or:
-sudo imsg-server -c /var/lib/imsg-server/config.toml rcs-bootstrap fetch --base-url https://mirror.example.com/rcs-apks
+sudo mm-server -c /var/lib/mm-server/config.toml rcs-bootstrap fetch --base-url https://mirror.example.com/rcs-apks
 # verify:
-sudo imsg-server -c /var/lib/imsg-server/config.toml rcs-bootstrap status
+sudo mm-server -c /var/lib/mm-server/config.toml rcs-bootstrap status
 ```
 
 Then on the paired flip phone, open **Messages > Settings > Advanced settings > Modern messaging >
 Set up RCS** and follow the privacy notice wizard. The phone automatically downloads and verifies
 the 3 APKs over TLS, runs headless setup in the background, verifies pure-HTTPS token renewal,
 removes Google Play Services and the temporary APKs, and pushes scrubbed Tachygram credentials to
-`imsg-server`.
+`mm-server`.
 
 ### Manual XML credential import (optional)
 
@@ -276,7 +291,7 @@ keys) directly:
 
 ```sh
 python3 scripts/export_bugle_e2ee.py --bugle-db /path/to/bugle_db --out /tmp/e2ee.json
-sudo imsg-server -c /var/lib/imsg-server/config.toml rcs-import \
+sudo mm-server -c /var/lib/mm-server/config.toml rcs-import \
     --xml /path/to/provisioning_engine_state_cache.xml \
     --e2ee-json /tmp/e2ee.json
 rm -f /tmp/e2ee.json
@@ -284,7 +299,7 @@ rm -f /tmp/e2ee.json
 
 ### RCS Privacy Protections
 
-When communicating with Google's Tachygram and Copper HTTP FT endpoints, `imsg-server` sends only
+When communicating with Google's Tachygram and Copper HTTP FT endpoints, `mm-server` sends only
 what is strictly necessary for message delivery:
 
 - **Metadata stripping (default on):** outgoing JPEG and PNG images have all `APP1..APP15`
@@ -293,7 +308,7 @@ what is strictly necessary for message delivery:
 - **Filename sanitization (default on):** local filenames (which often contain capture timestamps
   or device models) are replaced with generic extension-matched names (`photo.jpg`, `video.mp4`,
   `audio.m4a`, `document.pdf`) before upload.
-- **Zero read receipts or typing indicators:** `imsg-server` never sends IMDN `displayed` (read)
+- **Zero read receipts or typing indicators:** `mm-server` never sends IMDN `displayed` (read)
   receipts or `im-iscomposing` typing indicators. Delivery receipts (`delivered`) can also be
   disabled with `send_delivery_receipts = false`.
 - **Host-scoped credentials:** Google Tachyon `Authorization: Bearer` tokens and gRPC headers are
@@ -353,7 +368,7 @@ phone; messages still queued for a protocol 1 phone are not readable by the new 
 
 ## Testing without Apple
 
-`imsg-server run --no-apple` (or `pair --no-apple`) skips Apple. It still runs the built-in relay
+`mm-server run --no-apple` (or `pair --no-apple`) skips Apple. It still runs the built-in relay
 (so you can test `relayserver` connectivity), simulates phone-number setup (any `REG-RESP` is accepted;
 the number is kept in `state_dir/echo_handle`, so a set-up phone stays set up across restarts),
 and echoes every sent message back, attachments included. A message starting with a command makes

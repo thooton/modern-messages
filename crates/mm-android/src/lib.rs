@@ -1,18 +1,18 @@
-//! On-device Android JNI wrapper (`libimsg_core.so`) around the reusable `imsg-core` engine.
+//! On-device Android JNI wrapper (`libmm_core.so`) around the reusable `mm-core` engine.
 //!
 //! Runs natively inside `com.android.mms` on the Sonim XP3800 (`armv7-linux-androideabi`, API 27)
 //! so the phone can talk directly to Apple iMessage and/or Google RCS (Tachygram) without
-//! requiring a separate `imsg-server` VPS — while using Android's `AlarmManager` (`WakeupClock`)
+//! requiring a separate `mm-server` VPS — while using Android's `AlarmManager` (`WakeupClock`)
 //! for deep-sleep battery preservation.
 
 use anyhow::Result;
 use async_trait::async_trait;
-use imsg_core::apple;
-use imsg_core::body::AppBody;
-use imsg_core::media::MediaStore;
-use imsg_core::rcs::{self, RcsHandle};
-use imsg_core::router;
-use imsg_core::sink::{
+use mm_core::apple;
+use mm_core::body::AppBody;
+use mm_core::media::MediaStore;
+use mm_core::rcs::{self, RcsHandle};
+use mm_core::router;
+use mm_core::sink::{
     ApnsKeepAlivePolicy, AppleControlEvent, AppleCoreConfig, IncomingClientMsg, MessageSink,
     RcsCoreConfig, RcsPowerMode, RelayStatusSource, StaticRelaySource, WakeupDriver,
 };
@@ -41,7 +41,7 @@ fn init_logging() {
     });
 }
 
-/// Bridges `imsg-core` wakeup / wakelock requests back to `WaveLocalCore` (`AndroidWakeupClock`).
+/// Bridges `mm-core` wakeup / wakelock requests back to `WaveLocalCore` (`AndroidWakeupClock`).
 struct JniWakeupDriver {
     vm: Arc<JavaVM>,
     callback: Arc<GlobalRef>,
@@ -196,7 +196,7 @@ pub extern "system" fn Java_com_android_mms_wave_WaveLocalCore_nativeVersion(
     _class: JClass,
 ) -> jstring {
     init_logging();
-    env.new_string("imsg-core-0.1.0")
+    env.new_string("mm-core-0.1.0")
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
@@ -258,7 +258,7 @@ pub extern "system" fn Java_com_android_mms_wave_WaveLocalCore_nativeStart(
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_name("imsg-core")
+        .thread_name("mm-core")
         .enable_all()
         .build()
     {

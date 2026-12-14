@@ -1,8 +1,8 @@
 [package]
-name = "imsg-core"
+name = "mm-core"
 version = "0.1.0"
 edition = "2021"
-description = "Reusable Apple iMessage + Google RCS (Tachygram/MLS/Scytale) protocol engine for both imsg-server and on-device Android (XP3800)"
+description = "Reusable Apple iMessage + Google RCS (Tachygram/MLS/Scytale) protocol engine for both mm-server and on-device Android (XP3800)"
 license = "AGPL-3.0-only"
 
 [dependencies]

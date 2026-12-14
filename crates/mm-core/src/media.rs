@@ -970,7 +970,7 @@ impl MediaStore {
         if !(m.starts_with("image/") || m.starts_with("video/")) {
             return None;
         }
-        let tmp = std::env::temp_dir().join(format!("imsg-thumb-{}.jpg", Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("mm-thumb-{}.jpg", Uuid::new_v4()));
         let args = vec![
             "-i".into(),
             path.to_string_lossy().into_owned(),
@@ -1247,7 +1247,7 @@ mod tests {
     }
 
     fn temp_store() -> (Arc<MediaStore>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("imsg-media-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mm-media-test-{}", Uuid::new_v4()));
         (Arc::new(MediaStore::new(&dir, None, 30).unwrap()), dir)
     }
 
@@ -1395,7 +1395,7 @@ mod tests {
         let heic = include_bytes!("../../../testdata/tiled_photo.heic").to_vec();
         let ffmpeg_joins_tiles = ffmpeg_version().map_or(false, |v| v >= (8, 1));
         for libheif in [true, false] {
-            let dir = std::env::temp_dir().join(format!("imsg-media-test-{}", Uuid::new_v4()));
+            let dir = std::env::temp_dir().join(format!("mm-media-test-{}", Uuid::new_v4()));
             let mut store = MediaStore::new(&dir, None, 30).unwrap();
             if !libheif {
                 store.heif_dec = None;

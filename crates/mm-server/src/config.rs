@@ -25,7 +25,7 @@ pub struct Config {
     pub preferred_handle: Option<String>,
     #[serde(default)]
     pub wakeup: Option<WakeupConfig>,
-    /// Legacy `[relay]` section (ignored; imsg-server always uses its built-in relay).
+    /// Legacy `[relay]` section (ignored; mm-server always uses its built-in relay).
     #[serde(default)]
     pub relay: Option<LegacyRelayConfig>,
     #[serde(default)]
@@ -186,7 +186,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path).with_context(|| {
             format!(
-                "failed to read {} (create it with `imsg-server init`)",
+                "failed to read {} (create it with `mm-server init`)",
                 path.display()
             )
         })?;
@@ -222,27 +222,27 @@ impl Config {
         self.rcs_dir().join("bootstrap")
     }
 
-    /// Builds a transport-independent `AppleCoreConfig` for `imsg_core::apple`.
-    pub fn apple_core_config(&self) -> imsg_core::sink::AppleCoreConfig {
-        imsg_core::sink::AppleCoreConfig {
+    /// Builds a transport-independent `AppleCoreConfig` for `mm_core::apple`.
+    pub fn apple_core_config(&self) -> mm_core::sink::AppleCoreConfig {
+        mm_core::sink::AppleCoreConfig {
             apple_dir: self.apple_dir.clone(),
             state_dir: self.state_dir.clone(),
             renewal_lead_days: self.renewal.lead_days,
             preferred_handle: self.preferred_handle.clone(),
-            apns_keepalive: imsg_core::sink::ApnsKeepAlivePolicy::ServerFixed { interval_secs: 60 },
-            wakeup: std::sync::Arc::new(imsg_core::sink::NoopWakeupDriver),
+            apns_keepalive: mm_core::sink::ApnsKeepAlivePolicy::ServerFixed { interval_secs: 60 },
+            wakeup: std::sync::Arc::new(mm_core::sink::NoopWakeupDriver),
         }
     }
 
-    /// Builds a transport-independent `RcsCoreConfig` for `imsg_core::rcs`.
-    pub fn rcs_core_config(&self) -> imsg_core::sink::RcsCoreConfig {
-        imsg_core::sink::RcsCoreConfig {
+    /// Builds a transport-independent `RcsCoreConfig` for `mm_core::rcs`.
+    pub fn rcs_core_config(&self) -> mm_core::sink::RcsCoreConfig {
+        mm_core::sink::RcsCoreConfig {
             rcs_dir: self.rcs_dir(),
             strip_media_metadata: self.rcs.strip_media_metadata,
             sanitize_filenames: self.rcs.sanitize_filenames,
             send_delivery_receipts: self.rcs.send_delivery_receipts,
-            power_mode: imsg_core::sink::RcsPowerMode::AlwaysStream,
-            wakeup: std::sync::Arc::new(imsg_core::sink::NoopWakeupDriver),
+            power_mode: mm_core::sink::RcsPowerMode::AlwaysStream,
+            wakeup: std::sync::Arc::new(mm_core::sink::NoopWakeupDriver),
         }
     }
 
@@ -277,7 +277,7 @@ pub fn init(config_path: &Path, args: &InitArgs) -> Result<()> {
     }
     let domain = args.domain.trim();
     if domain.is_empty() || domain.contains(['/', ':', ' ']) {
-        bail!("--domain must be a bare host name like imsg.example.com");
+        bail!("--domain must be a bare host name like mm.example.com");
     }
     let live = Path::new("/etc/letsencrypt/live").join(domain);
     let cert = args.cert.clone().unwrap_or_else(|| live.join("fullchain.pem"));
@@ -288,7 +288,7 @@ pub fn init(config_path: &Path, args: &InitArgs) -> Result<()> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(base)?;
     let text = format!(
-        r#"# imsg-server configuration
+        r#"# mm-server configuration
 
 # Host name phones and the jailbroken iPhone relay provider connect to.
 # Must match the TLS certificate below.
@@ -308,12 +308,12 @@ apple_dir = "{apple}"
 lead_days = {lead_days}
 
 # Google RCS (Tachygram) support. Enable this and stage the 3 verified Google ARM32
-# bootstrap APKs with `imsg-server rcs-bootstrap import --dir <path>` so paired phones
+# bootstrap APKs with `mm-server rcs-bootstrap import --dir <path>` so paired phones
 # can complete one-time background RCS setup and run pure-HTTPS renewals afterwards.
 [rcs]
 enabled = true
 
-# Paired phones are added below by `imsg-server pair`.
+# Paired phones are added below by `mm-server pair`.
 "#,
         domain = domain,
         listen = args.listen,

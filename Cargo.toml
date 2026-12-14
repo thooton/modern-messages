@@ -1,16 +1,16 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/imsg-core",
-    "crates/imsg-server",
-    "crates/imsg-android",
+    "crates/mm-core",
+    "crates/mm-server",
+    "crates/mm-android",
 ]
 # Default builds and tests compile the reusable core + server binary (keeps `cargo build --release`
-# producing `target/release/imsg-server` identically to prior releases). Build Android JNI with:
-#   cargo build --release -p imsg-android --target armv7-linux-androideabi
+# producing `target/release/mm-server` identically to prior releases). Build Android JNI with:
+#   cargo build --release -p mm-android --target armv7-linux-androideabi
 default-members = [
-    "crates/imsg-core",
-    "crates/imsg-server",
+    "crates/mm-core",
+    "crates/mm-server",
 ]
 exclude = [
     "third_party",

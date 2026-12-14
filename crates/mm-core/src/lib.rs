@@ -1,7 +1,7 @@
 //! Reusable Apple iMessage + Google RCS (Tachygram/MLS/Scytale) protocol engine.
 //!
-//! Compiles identically for the Linux/Windows `imsg-server` bridge and for on-device Android
-//! native execution (`libimsg_core.so` on Sonim XP3800).
+//! Compiles identically for the Linux/Windows `mm-server` bridge and for on-device Android
+//! native execution (`libmm_core.so` on Sonim XP3800).
 
 pub mod apple;
 pub mod body;

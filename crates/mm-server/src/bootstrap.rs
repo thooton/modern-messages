@@ -3,7 +3,7 @@
 //! A clean XP3800 running Messages Improved (`WaveRcsProvisioner`) does not need any Google
 //! packages pre-installed or manually pushed via ADB. When the user runs `Set up RCS`, the
 //! phone downloads `gsf.apk`, `gms.apk`, and `bugle_bootstrap.apk` on demand from its paired
-//! `imsg-server` over authenticated TLS (`GET /rcs-bootstrap/<name>`, `Authorization: Bearer`),
+//! `mm-server` over authenticated TLS (`GET /rcs-bootstrap/<name>`, `Authorization: Bearer`),
 //! verifies SHA-256, runs headless registration under the OS-side `GmsCompatShim`, and then
 //! removes both the temporary Google apps and the downloaded APKs.
 
@@ -313,7 +313,7 @@ pub async fn handle_http_get(
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from(format!(
-                "{} is not staged on the server (run `imsg-server rcs-bootstrap`)\n",
+                "{} is not staged on the server (run `mm-server rcs-bootstrap`)\n",
                 spec.filename
             )))
             .unwrap();
@@ -374,7 +374,7 @@ pub fn print_status(bootstrap_dir: &Path) -> Result<()> {
         println!("\nReady: paired phones will automatically download these APKs during RCS setup.");
     } else {
         println!(
-            "\nNot ready: stage the 3 genuine Google ARM32 APKs with:\n  imsg-server rcs-bootstrap import --dir <folder-with-apks>\n  (or `imsg-server rcs-bootstrap fetch --base-url <https://your-mirror/...>`)"
+            "\nNot ready: stage the 3 genuine Google ARM32 APKs with:\n  mm-server rcs-bootstrap import --dir <folder-with-apks>\n  (or `mm-server rcs-bootstrap fetch --base-url <https://your-mirror/...>`)"
         );
     }
     Ok(())
@@ -419,7 +419,7 @@ mod tests {
 
     #[tokio::test]
     async fn bootstrap_http_auth_allowlist_and_streaming() {
-        let tmp = std::env::temp_dir().join(format!("imsg_boot_test_{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("mm_boot_test_{}", uuid::Uuid::new_v4()));
         let bdir = tmp.join("bootstrap");
         fs::create_dir_all(&bdir).unwrap();
         let fake_apk = b"PK\x03\x04dummy-apk-payload-for-test";
