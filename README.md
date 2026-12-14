@@ -90,8 +90,12 @@ ANDROID_NDK_ROOT=/path/to/android-ndk bash scripts/build-android.sh \
 ```
 
 rustpush is a git submodule; this repository does not include its code. `scripts/setup.sh` applies
-`patches/rustpush-runtime-fairplay.patch` (runtime FairPlay cert loading, so builds contain no keys)
-and `patches/rustpush-z-keepalive.patch` (configurable APNs keepalive and `SetState` control).
+`patches/rustpush-*.patch` (loading FairPlay certificates at runtime, configurable APNs keepalive and
+`SetState` control, fixing packed APS key-table encoding and attachment retry timeouts, and
+minimizing Apple IDS `id-query` lookups by preserving still-valid cached keys on empty responses and
+backing off negative lookups). Passive target checks use `validate_targets` without
+`x-required-for-message`, skip non-queryable numbers and known-mixed groups, and pause
+automatically if Apple returns zero keys for an active incoming sender.
 
 ## Set up
 
