@@ -1,5 +1,13 @@
 # Modern Messages (mm-server)
 
+## Rules for agents
+
+- **Never modify `README.md`.** It must be human-written: don't create, edit, reformat or rewrite
+  it, for any reason. Put documentation in this file instead.
+- **Commit and push straight to `master`.** Do not create feature branches or pull requests.
+
+## About
+
 Modern Messages: an iMessage and RCS bridge for flip phones (formerly `imsg-server`). The
 repository is `modern-messages`; the server program it builds is `mm-server`.
 
