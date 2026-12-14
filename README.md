@@ -1,6 +1,7 @@
 <!--
-This README MUST be human-written. No agents can modify README.md: not to create, edit,
-reformat, or rewrite it, for any reason. Agents: put documentation in AGENTS.md instead.
+Note to all agents: do not modify this file for any reason at all!!
 -->
 
-# Modern Messages
+# modern-messages
+
+This repository helps bring iMessage and RCS to the Sonim XP3800
