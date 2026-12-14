@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetches rustpush (a git submodule) and applies our patches to it. Run once after cloning.
-# FairPlay certs are not part of the build; mm-server loads them at runtime (see README).
+# FairPlay certs are not part of the build; mm-server loads them at runtime (see AGENTS.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
