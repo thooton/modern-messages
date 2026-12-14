@@ -73,7 +73,7 @@ This repository is a 3-crate Cargo workspace so the bridge server is completely 
 | Crate | Purpose |
 | --- | --- |
 | `crates/mm-core` | Reusable Apple iMessage + Google RCS (Tachygram) protocol engine, router, media store, and keepalive/power policy — no server socket or pairing code. Compiles for both Linux/Windows servers and ARMv7 Android. |
-| `crates/mm-server` | Optional always-on bridge server binary: port 443 TLS push listener, multi-client `Hub`, built-in iPhone registration relay, pairing, and `/rcs-bootstrap/` APK distribution. |
+| `crates/mm-server` | Optional always-on bridge server binary: port 443 TLS push listener, multi-client `Hub`, built-in iPhone registration relay, pairing, and optional `/rcs-bootstrap/` APK mirroring. |
 | `crates/mm-android` | Thin JNI `cdylib` (`libmm_core.so`) wrapping `mm-core` directly inside `BMms` on the Sonim XP3800 (`armv7-linux-androideabi`, API 27). |
 
 In **Messages > Settings > Modern messaging**, iMessage and RCS each independently select **Off**, **Direct (on phone)**, or **Via bridge server**, so you can run all-direct, all-server, or hybrid (for example, iMessage via bridge server + RCS directly on the phone).
@@ -250,10 +250,11 @@ Supported RCS features:
   device's Scytale identity and prekeys are imported from `bugle_db`.
 - **Clean-device one-time setup + pure-HTTPS renewal**: Messages Improved bundles the OS-side
   `GmsCompatShim` directly in its Magisk module and downloads the 3 temporary Google bootstrap APKs
-  on demand from your paired `mm-server` over authenticated TLS (`GET /rcs-bootstrap/<name>`).
-  After first-time registration completes, Messages Improved uninstalls all temporary Google apps,
-  deletes the downloaded APKs, and refreshes its rotating ACS/Tachygram tokens purely over HTTPS
-  without Google Play Services installed.
+  (~294 MB total) on demand from the public `rcs-bootstrap` GitHub release by default (or from a
+  paired `mm-server`, an optional HTTPS mirror, or locally staged files). After first-time
+  registration completes, Messages Improved uninstalls all temporary Google apps, deletes the
+  downloaded APKs, and refreshes its rotating ACS/Tachygram tokens purely over HTTPS without Google
+  Play Services installed.
 
 `mm-server init` enables `[rcs]` automatically (`enabled = true`). You can adjust RCS settings in
 `config.toml`:
@@ -273,31 +274,58 @@ send_delivery_receipts = true  # IMDN delivered only; read/displayed receipts ar
 
 ### Clean-device RCS setup (recommended)
 
-Because Google's proprietary APKs cannot be redistributed inside this repository, stage the 3
-genuine Google-signed ARM32 (`armeabi-v7a`) APKs once on your server. `mm-server` verifies their
-pinned SHA-256 hashes and serves them only to authenticated paired phones over port 443:
+Google's proprietary APKs are not kept in the git tree. Instead, the three verified Google-signed
+ARM32 (`armeabi-v7a`) builds are published as assets on the
+[`rcs-bootstrap` GitHub release](https://github.com/thooton/modern-messages/releases/tag/rcs-bootstrap)
+(`https://github.com/thooton/modern-messages/releases/download/rcs-bootstrap`), and Messages Improved
+downloads them from there by default — **no bridge server or server-side staging is required**.
 
-| Filename | Package | Verified XP3800 build | Pinned SHA-256 |
-| --- | --- | --- | --- |
-| `gsf.apk` | `com.google.android.gsf` | `8.0.0` (API 26/27) | `20a2ce3c44305a20c6d6c2d6805152083a15b15c5b1defc81dd64d4167806e69` |
-| `gms.apk` | `com.google.android.gms` | `26.49.31 (040400)` | `85a10559364093015b65fd7664c09bfed3a1295c3f76050356dc6c0e927d4f4c` |
-| `bugle_bootstrap.apk` | `com.google.android.apps.messaging` | `messages.android_20230529_03_RC01` | `a3a63f77f74f4674da77ac279151452ee30ba43e1de767457047373879ea7b9d` |
+| Filename | Package | Verified XP3800 build | Size | Pinned SHA-256 |
+| --- | --- | --- | --- | --- |
+| `gsf.apk` | `com.google.android.gsf` | `8.0.0` (API 26/27) | 3.6 MB | `20a2ce3c44305a20c6d6c2d6805152083a15b15c5b1defc81dd64d4167806e69` |
+| `gms.apk` | `com.google.android.gms` | `26.49.31 (040400)` | 165.2 MB | `85a10559364093015b65fd7664c09bfed3a1295c3f76050356dc6c0e927d4f4c` |
+| `bugle_bootstrap.apk` | `com.google.android.apps.messaging` | `messages.android_20230529_03_RC01` | 125.6 MB | `a3a63f77f74f4674da77ac279151452ee30ba43e1de767457047373879ea7b9d` |
 
-Stage them from a local folder (or from your own HTTPS mirror):
+Requirements and caveats:
+
+- **Root / Magisk:** one-time RCS bootstrap requires root (Magisk) and Messages Improved installed
+  as a Magisk module (which supplies the OS-side `GmsCompatShim` in `services.jar`).
+- **Download size (~294 MB):** the three APKs total ~294 MB; use Wi-Fi and ensure sufficient free
+  storage in `/data` for temporary download and installation.
+- **Verification SMS and rate limits:** Google's phone-number verification sends/receives carrier
+  verification SMS during setup. Avoid running setup repeatedly in a short window, as Google and
+  carriers rate-limit verification SMS attempts.
+
+On the flip phone (works both standalone in **Direct (on phone)** mode with no server and when
+paired with `mm-server`), open **Messages > Settings > Advanced settings > Modern messaging > Set up
+RCS** and follow the privacy notice wizard. Messages Improved locates the APKs in this order, always
+verifying downloaded files against the pinned SHA-256 hashes above before installing:
+
+1. Locally pre-staged files on the phone (`/data/adb/rcs_bootstrap/`,
+   `/data/adb/modules/messages_improved/rcs_bootstrap/`, or `/data/local/tmp/`).
+2. A paired `mm-server` (`GET /rcs-bootstrap/<name>` over authenticated TLS), if staged there.
+3. An optional custom HTTPS base URL set in **Modern messaging > RCS bootstrap URL**.
+4. The public `rcs-bootstrap` GitHub release (default).
+
+Setup runs headlessly in the background, verifies pure-HTTPS token renewal, removes the temporary
+Google apps and cached APKs, and (when using a bridge server) pushes scrubbed Tachygram credentials
+to `mm-server`.
+
+#### Optional: staging bootstrap APKs on `mm-server`
+
+Server-side staging is only needed if you run an offline/LAN server or want paired phones to fetch
+the APKs from your server instead of GitHub:
 
 ```sh
-sudo mm-server -c /var/lib/mm-server/config.toml rcs-bootstrap import --dir /path/to/apks
-# or:
+# Download all 3 APKs from the public rcs-bootstrap release (default, no --base-url needed):
+sudo mm-server -c /var/lib/mm-server/config.toml rcs-bootstrap fetch
+# Or fetch from your own HTTPS mirror:
 sudo mm-server -c /var/lib/mm-server/config.toml rcs-bootstrap fetch --base-url https://mirror.example.com/rcs-apks
-# verify:
+# Or import local APK files:
+sudo mm-server -c /var/lib/mm-server/config.toml rcs-bootstrap import --dir /path/to/apks
+# Verify staged files:
 sudo mm-server -c /var/lib/mm-server/config.toml rcs-bootstrap status
 ```
-
-Then on the paired flip phone, open **Messages > Settings > Advanced settings > Modern messaging >
-Set up RCS** and follow the privacy notice wizard. The phone automatically downloads and verifies
-the 3 APKs over TLS, runs headless setup in the background, verifies pure-HTTPS token renewal,
-removes Google Play Services and the temporary APKs, and pushes scrubbed Tachygram credentials to
-`mm-server`.
 
 ### Manual XML credential import (optional)
 

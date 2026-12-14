@@ -115,8 +115,9 @@ enum RcsBootstrapAction {
     /// Download and SHA-256-verify the 3 bootstrap APKs from an HTTPS mirror base URL
     Fetch {
         /// Base URL hosting gsf.apk, gms.apk, and bugle_bootstrap.apk
+        /// (default: the public GitHub release that pins these exact builds)
         #[arg(long)]
-        base_url: String,
+        base_url: Option<String>,
         /// Allow APK hashes other than the default verified XP3800 builds
         #[arg(long)]
         allow_unpinned: bool,
@@ -967,7 +968,10 @@ async fn main() -> Result<()> {
                     base_url,
                     allow_unpinned,
                 } => {
+                    let base_url =
+                        base_url.unwrap_or_else(|| bootstrap::DEFAULT_BOOTSTRAP_BASE_URL.to_string());
                     println!("Fetching RCS bootstrap APKs into {} ...", dir.display());
+                    println!("Source: {}", base_url);
                     bootstrap::fetch_from_base_url(&dir, &base_url, allow_unpinned).await?;
                     println!();
                     bootstrap::print_status(&dir)?;

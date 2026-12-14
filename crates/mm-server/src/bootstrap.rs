@@ -2,10 +2,13 @@
 //!
 //! A clean XP3800 running Messages Improved (`WaveRcsProvisioner`) does not need any Google
 //! packages pre-installed or manually pushed via ADB. When the user runs `Set up RCS`, the
-//! phone downloads `gsf.apk`, `gms.apk`, and `bugle_bootstrap.apk` on demand from its paired
-//! `mm-server` over authenticated TLS (`GET /rcs-bootstrap/<name>`, `Authorization: Bearer`),
-//! verifies SHA-256, runs headless registration under the OS-side `GmsCompatShim`, and then
-//! removes both the temporary Google apps and the downloaded APKs.
+//! phone downloads `gsf.apk`, `gms.apk`, and `bugle_bootstrap.apk` on demand, verifies SHA-256,
+//! runs headless registration under the OS-side `GmsCompatShim`, and then removes both the
+//! temporary Google apps and the downloaded APKs.
+//!
+//! By default the phone fetches them straight from the public GitHub release
+//! ([`DEFAULT_BOOTSTRAP_BASE_URL`]); staging them here is optional and only serves paired phones
+//! over authenticated TLS (`GET /rcs-bootstrap/<name>`, `Authorization: Bearer`).
 
 use crate::push::Hub;
 use anyhow::{anyhow, bail, Context, Result};
@@ -27,6 +30,12 @@ pub struct BootstrapApkSpec {
     pub expected_sha256: &'static str,
     pub alt_filenames: &'static [&'static str],
 }
+
+/// Public release hosting the three pinned APKs as assets, used when `rcs-bootstrap fetch` gets
+/// no `--base-url`. Phones also download from here by default, so staging is only needed for a
+/// server that should serve the files itself (offline, or to keep phones off GitHub).
+pub const DEFAULT_BOOTSTRAP_BASE_URL: &str =
+    "https://github.com/thooton/modern-messages/releases/download/rcs-bootstrap";
 
 /// Verified genuine Google-signed ARM32 (armeabi-v7a) APKs tested on Sonim XP3800 (Android 8.1).
 pub const BOOTSTRAP_SPECS: &[BootstrapApkSpec] = &[
@@ -313,7 +322,7 @@ pub async fn handle_http_get(
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from(format!(
-                "{} is not staged on the server (run `mm-server rcs-bootstrap`)\n",
+                "{} is not staged on the server (run `mm-server rcs-bootstrap fetch`)\n",
                 spec.filename
             )))
             .unwrap();
@@ -374,7 +383,7 @@ pub fn print_status(bootstrap_dir: &Path) -> Result<()> {
         println!("\nReady: paired phones will automatically download these APKs during RCS setup.");
     } else {
         println!(
-            "\nNot ready: stage the 3 genuine Google ARM32 APKs with:\n  mm-server rcs-bootstrap import --dir <folder-with-apks>\n  (or `mm-server rcs-bootstrap fetch --base-url <https://your-mirror/...>`)"
+            "\nNot ready: stage the 3 genuine Google ARM32 APKs with:\n  mm-server rcs-bootstrap fetch\n  (downloads them from the public release; no server-side staging is needed for phones,\n   which fetch from the same release by default)"
         );
     }
     Ok(())
