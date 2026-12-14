@@ -1,6 +1,9 @@
-# mm-server
+# Modern Messages (mm-server)
 
-Modern Messages: an iMessage and RCS bridge for flip phones (formerly `imsg-server`). The server talks to Apple through
+Modern Messages: an iMessage and RCS bridge for flip phones (formerly `imsg-server`). The
+repository is `modern-messages`; the server program it builds is `mm-server`.
+
+The server talks to Apple through
 [rustpush](https://github.com/OpenBubbles/rustpush), hosts its own registration relay on
 the same TLS port, and keeps a small, low-power TLS push connection open to each paired phone. The
 phone side ships in
@@ -47,10 +50,10 @@ What crosses the bridge:
 ## Install
 
 Prebuilt Linux x86_64 binaries are published on the
-[GitHub Releases](https://github.com/thooton/mm-server/releases/latest) page:
+[GitHub Releases](https://github.com/thooton/modern-messages/releases/latest) page:
 
 ```sh
-curl -fsSLO https://github.com/thooton/mm-server/releases/latest/download/mm-server-linux-x86_64.tar.gz
+curl -fsSLO https://github.com/thooton/modern-messages/releases/latest/download/mm-server-linux-x86_64.tar.gz
 tar -xzf mm-server-linux-x86_64.tar.gz
 sudo install -m 755 mm-server /usr/local/bin/mm-server
 ```
@@ -75,8 +78,8 @@ In **Messages > Settings > Modern messaging**, iMessage and RCS each independent
 ## Build
 
 ```sh
-git clone https://github.com/thooton/mm-server
-cd mm-server
+git clone https://github.com/thooton/modern-messages
+cd modern-messages
 scripts/setup.sh            # fetches and patches rustpush
 cargo build --release       # builds mm-core + mm-server (needs Rust, protoc and a C toolchain)
 sudo cp target/release/mm-server /usr/local/bin/
