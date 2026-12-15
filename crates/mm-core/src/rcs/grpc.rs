@@ -108,6 +108,33 @@ fn frame_grpc(payload: &[u8]) -> Bytes {
     b.freeze()
 }
 
+// Media uses Copper HTTP transfer, not gRPC frames. Allow headroom for a batch of
+// pending messages while bounding memory used by a malformed response.
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const FRAME_HEADER_BYTES: usize = 5;
+
+fn next_frame_len(buf: &[u8]) -> Result<Option<usize>> {
+    if buf.len() < FRAME_HEADER_BYTES {
+        return Ok(None);
+    }
+    if buf[0] != 0 {
+        bail!("unsupported gRPC frame compression flag {}", buf[0]);
+    }
+    let len = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+    if len > MAX_FRAME_BYTES {
+        bail!("gRPC frame exceeds {} bytes", MAX_FRAME_BYTES);
+    }
+    Ok(Some(len))
+}
+
+fn decode_unary_frame(raw: &[u8]) -> Result<Vec<u8>> {
+    let len = next_frame_len(raw)?.context("missing or truncated unary gRPC header")?;
+    if raw.len() != FRAME_HEADER_BYTES + len {
+        bail!("unary gRPC response does not contain exactly one complete frame");
+    }
+    Ok(raw[FRAME_HEADER_BYTES..].to_vec())
+}
+
 /// Sends a single unary gRPC request and returns the raw response protobuf bytes.
 pub async fn grpc_unary(host: &str, port: u16, path: &str, payload: &[u8]) -> Result<Vec<u8>> {
     tokio::time::timeout(UNARY_TIMEOUT, grpc_unary_inner(host, port, path, payload))
@@ -149,6 +176,9 @@ async fn grpc_unary_inner(host: &str, port: u16, path: &str, payload: &[u8]) -> 
     while let Some(chunk) = body_stream.data().await {
         let chunk = chunk.context("error reading gRPC response data")?;
         let _ = body_stream.flow_control().release_capacity(chunk.len());
+        if chunk.len() > (MAX_FRAME_BYTES + FRAME_HEADER_BYTES).saturating_sub(raw.len()) {
+            bail!("gRPC {} response exceeds frame limit", path);
+        }
         raw.extend_from_slice(&chunk);
     }
 
@@ -189,18 +219,10 @@ async fn grpc_unary_inner(host: &str, port: u16, path: &str, payload: &[u8]) -> 
         }
         bail!("gRPC {} failed: status={} message={:?}", path, grpc_status, grpc_msg);
     }
-    if raw.len() < 5 {
-        return Ok(Vec::new());
+    if grpc_status.is_empty() {
+        bail!("gRPC {} response is missing grpc-status", path);
     }
-    let comp = raw[0];
-    let len = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]) as usize;
-    if comp != 0 {
-        bail!("gRPC {} returned compressed frame (flag={})", path, comp);
-    }
-    if raw.len() < 5 + len {
-        bail!("gRPC {} truncated frame: got {} of {}", path, raw.len() - 5, len);
-    }
-    Ok(raw[5..5 + len].to_vec())
+    decode_unary_frame(&raw).with_context(|| format!("invalid gRPC {} response", path))
 }
 
 /// Active server-streaming gRPC handle (used for `Messaging/ReceiveMessages`).
@@ -250,14 +272,9 @@ impl GrpcStream {
     /// Reads the next protobuf message frame from the stream, or `Ok(None)` on clean EOF.
     pub async fn next_message(&mut self, idle_timeout: Duration) -> Result<Option<Vec<u8>>> {
         loop {
-            if self.buf.len() >= 5 {
-                let comp = self.buf[0];
-                let len = u32::from_be_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
-                if self.buf.len() >= 5 + len {
-                    if comp != 0 {
-                        bail!("compressed gRPC stream frame (flag={}) unsupported", comp);
-                    }
-                    let _ = self.buf.split_to(5);
+            if let Some(len) = next_frame_len(&self.buf)? {
+                if self.buf.len() >= FRAME_HEADER_BYTES + len {
+                    let _ = self.buf.split_to(FRAME_HEADER_BYTES);
                     let msg = self.buf.split_to(len).to_vec();
                     return Ok(Some(msg));
                 }
@@ -282,6 +299,9 @@ impl GrpcStream {
                                 bail!("ReceiveMessages closed with grpc-status={} msg={:?}", st, msg);
                             }
                         }
+                    }
+                    if !self.buf.is_empty() {
+                        bail!("ReceiveMessages closed with an incomplete frame");
                     }
                     return Ok(None);
                 }
@@ -347,6 +367,20 @@ fn decode_tachyon_error(b64: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unary_frames_are_complete_and_unambiguous() {
+        assert!(next_frame_len(&[0, 0]).unwrap().is_none());
+        assert_eq!(decode_unary_frame(&frame_grpc(b"ok")).unwrap(), b"ok");
+        assert!(decode_unary_frame(&frame_grpc(b"")).unwrap().is_empty());
+        assert!(decode_unary_frame(&[]).is_err());
+        assert!(decode_unary_frame(&[0, 0, 0, 0, 1]).is_err());
+        assert!(decode_unary_frame(&[0, 0, 0, 0, 0, 0]).is_err());
+        assert!(next_frame_len(&[1, 0, 0, 0, 0]).is_err());
+        let mut header = [0; FRAME_HEADER_BYTES];
+        header[1..].copy_from_slice(&((MAX_FRAME_BYTES + 1) as u32).to_be_bytes());
+        assert!(next_frame_len(&header).is_err());
+    }
 
     #[tokio::test]
     async fn dropping_driver_cancels_connection_task() {
