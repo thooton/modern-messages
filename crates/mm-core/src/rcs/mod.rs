@@ -17,6 +17,9 @@ pub mod mls_kds;
 pub mod privacy;
 pub mod wire;
 
+#[cfg(test)]
+mod credential_update_tests;
+
 use crate::body::{
     AppBody, InAttachment, OutAttachment, GROUP_PARTICIPANTS, GROUP_RENAMED, REG_STATE_FAILED,
     REG_STATE_NEEDS_PHONE, REG_STATE_OK,
@@ -330,24 +333,33 @@ impl RcsHandle {
             }
         }
         let new_creds = RcsCredentials::from_json_or_rcs_config(raw_json)?;
-        new_creds.save(&self.rcs_dir)?;
-        info!(
-            "[rcs] updated credentials for {} (valid until {} ms)",
-            redact_phone(&new_creds.msisdn),
-            new_creds.valid_until_ms
-        );
         {
-            let mut g = self.creds.write().await;
-            *g = Some(new_creds.clone());
-        }
-        {
+            // Serialize persistence with the in-memory state change. The router can call this
+            // concurrently with another update or a disconnect. Do not await after writing the
+            // file until the running state agrees with it.
+            let mut current = self.creds.write().await;
             let mut st = self.status.write().await;
-            st.msisdn = new_creds.msisdn.clone();
+            if current.as_ref() == Some(&new_creds) {
+                // Phones resend on reconnect. An identical replay must not restart a live stream.
+                return Ok(st.clone());
+            }
+            new_creds.save(&self.rcs_dir)?;
+            info!(
+                "[rcs] updated credentials for {} (valid until {} ms)",
+                redact_phone(&new_creds.msisdn),
+                new_creds.valid_until_ms
+            );
+            st.connected = false;
+            st.msisdn.clone_from(&new_creds.msisdn);
             st.expires_at_ms = new_creds.valid_until_ms;
-            st.state = REG_STATE_OK;
-            st.detail = "Credentials updated; connecting...".into();
+            (st.state, st.detail) = if new_creds.is_expired() {
+                (REG_STATE_NEEDS_PHONE, "RCS credentials expired; refresh on phone".into())
+            } else {
+                (REG_STATE_OK, "Credentials updated; connecting...".into())
+            };
+            *current = Some(new_creds);
+            let _ = self.reload_tx.try_send(());
         }
-        let _ = self.reload_tx.try_send(());
         let snap = self.status().await;
         if let Ok(enc) = snap.to_body().encode() {
             self.hub.deliver_connected(enc).await;
@@ -358,22 +370,21 @@ impl RcsHandle {
     /// Removes persisted RCS credentials, clears cached peer capabilities, and stops the active
     /// Tachygram receive stream.
     pub async fn clear_credentials(&self) -> Result<RcsStatusSnapshot> {
-        RcsCredentials::delete(&self.rcs_dir)?;
         {
-            let mut g = self.creds.write().await;
-            *g = None;
-        }
-        self.cap_cache.write().await.clear();
-        {
+            let mut current = self.creds.write().await;
+            let mut cache = self.cap_cache.write().await;
             let mut st = self.status.write().await;
+            RcsCredentials::delete(&self.rcs_dir)?;
+            *current = None;
+            cache.clear();
             st.connected = false;
             st.msisdn.clear();
             st.expires_at_ms = 0;
             st.state = REG_STATE_NEEDS_PHONE;
             st.detail = "Not set up".into();
+            let _ = self.reload_tx.try_send(());
         }
         info!("[rcs] cleared RCS credentials (disconnected)");
-        let _ = self.reload_tx.try_send(());
         let snap = self.status().await;
         if let Ok(enc) = snap.to_body().encode() {
             self.hub.deliver_connected(enc).await;

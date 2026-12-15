@@ -1,0 +1,81 @@
+use super::*;
+use crate::{media::MediaStore, sink::NoopWakeupDriver};
+
+struct TestSink;
+
+#[async_trait::async_trait]
+impl MessageSink for TestSink {
+    async fn deliver(&self, _client_id: &str, _body: Vec<u8>) -> Result<()> {
+        Ok(())
+    }
+    async fn deliver_all(&self, _body: Vec<u8>) -> Result<()> {
+        Ok(())
+    }
+    async fn deliver_connected(&self, _body: Vec<u8>) {}
+    fn subscribe_connects(&self) -> tokio::sync::broadcast::Receiver<String> {
+        unreachable!("test does not run a transport")
+    }
+    fn connected_client_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn media(&self) -> &Arc<MediaStore> {
+        unreachable!("test does not handle attachments")
+    }
+}
+
+fn fixture() -> (RcsHandle, mpsc::Receiver<()>, PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("mm-rcs-test-{}", uuid::Uuid::new_v4()));
+    let cfg = RcsCoreConfig {
+        rcs_dir: dir.clone(),
+        strip_media_metadata: false,
+        sanitize_filenames: false,
+        send_delivery_receipts: false,
+        power_mode: RcsPowerMode::AlwaysStream,
+        wakeup: Arc::new(NoopWakeupDriver),
+    };
+    let (handle, reload) = RcsHandle::new(&cfg, Arc::new(TestSink)).unwrap();
+    let payload = serde_json::json!({
+        "msisdn": "+15550100001",
+        "tachyon_url": "rcs.example.invalid:443",
+        "ft_url": "https://ft.example.invalid",
+        "prov_auth_token_b64": "dGVzdA==",
+        "valid_until_ms": now_epoch_ms() + 400_000_000,
+    })
+    .to_string();
+    (handle, reload, dir, payload)
+}
+
+#[tokio::test]
+async fn identical_credential_replay_keeps_connection() {
+    let (handle, mut reload, dir, payload) = fixture();
+    let status = handle.update_credentials(&payload).await.unwrap();
+    assert!(!status.connected);
+    assert_eq!(reload.try_recv(), Ok(()));
+    handle.set_status(true, REG_STATE_OK, "Connected").await;
+
+    let status = handle.update_credentials(&payload).await.unwrap();
+    assert!(status.connected);
+    assert_eq!(status.detail, "Connected");
+    assert_eq!(reload.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_updates_keep_disk_and_memory_in_sync() {
+    let (handle, _reload, dir, payload) = fixture();
+    for n in 0..16 {
+        let a = handle.clone();
+        let b = handle.clone();
+        let mut input: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        input["last_update_secs"] = n.into();
+        let a = tokio::spawn(async move { a.update_credentials(&input.to_string()).await });
+        let b = tokio::spawn(async move { b.clear_credentials().await });
+        a.await.unwrap().unwrap();
+        b.await.unwrap().unwrap();
+        let stored = RcsCredentials::load(&dir).unwrap();
+        assert!(stored == *handle.creds.read().await);
+        let expected_msisdn = stored.as_ref().map_or("", |c| c.msisdn.as_str());
+        assert_eq!(handle.status().await.msisdn, expected_msisdn);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
