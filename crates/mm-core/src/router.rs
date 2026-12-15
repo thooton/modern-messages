@@ -18,6 +18,10 @@ use tokio::sync::mpsc;
 
 pub const RCS_1TO1_GUID: &str = "rcs:1to1";
 
+#[cfg(test)]
+#[path = "router_tests.rs"]
+mod tests;
+
 async fn deliver(hub: &Arc<dyn MessageSink>, client_id: &str, body: AppBody) {
     match body.encode() {
         Ok(encoded) => {
@@ -26,6 +30,25 @@ async fn deliver(hub: &Arc<dyn MessageSink>, client_id: &str, body: AppBody) {
             }
         }
         Err(e) => warn!("[router] encode failed: {:#}", e),
+    }
+}
+
+fn rcs_unavailable_status() -> AppBody {
+    AppBody::RcsStatus {
+        connected: false,
+        msisdn: String::new(),
+        expires_at_ms: 0,
+        state: crate::body::REG_STATE_FAILED,
+        detail: "RCS is disabled on this backend".into(),
+    }
+}
+
+fn rcs_unavailable_send(client_msg_id: String) -> AppBody {
+    AppBody::SendResult {
+        client_msg_id,
+        ok: false,
+        apple_msg_id: None,
+        error: Some("RCS is disabled on this backend".into()),
     }
 }
 
@@ -101,14 +124,17 @@ pub async fn run_router(
                                 }
                             }
                         } else {
-                            warn!("[router] client '{}' sent RCS_CREDS but [rcs] is disabled", client);
+                            warn!("[router] client '{}' sent RCS_CREDS but RCS is disabled", client);
+                            deliver(&hub, &client, rcs_unavailable_status()).await;
                         }
                     }
                     AppBody::RcsStatusReq => {
-                        if let Some(ref rcs_h) = rcs {
-                            let st = rcs_h.status().await;
-                            deliver(&hub, &client, st.to_body()).await;
-                        }
+                        let status = if let Some(ref rcs_h) = rcs {
+                            rcs_h.status().await.to_body()
+                        } else {
+                            rcs_unavailable_status()
+                        };
+                        deliver(&hub, &client, status).await;
                     }
 
                     // --- Capability checks ---
@@ -228,12 +254,7 @@ pub async fn run_router(
                                     deliver(&hub_c, &cid, res).await;
                                 });
                             } else {
-                                deliver(&hub, &client, AppBody::SendResult {
-                                    client_msg_id,
-                                    ok: false,
-                                    apple_msg_id: None,
-                                    error: Some("RCS not enabled on server".into()),
-                                }).await;
+                                deliver(&hub, &client, rcs_unavailable_send(client_msg_id)).await;
                             }
                         } else if let Some(ref atx) = apple_tx {
                             let _ = atx.send(msg).await;
@@ -287,6 +308,8 @@ pub async fn run_router(
                                     };
                                     deliver(&hub_c, &cid, res).await;
                                 });
+                            } else {
+                                deliver(&hub, &client, rcs_unavailable_send(client_msg_id)).await;
                             }
                         } else if let Some(ref atx) = apple_tx {
                             let _ = atx.send(msg).await;
@@ -335,6 +358,8 @@ pub async fn run_router(
                                     };
                                     deliver(&hub_c, &cid, res).await;
                                 });
+                            } else {
+                                deliver(&hub, &client, rcs_unavailable_send(client_msg_id)).await;
                             }
                         } else if let Some(ref atx) = apple_tx {
                             let _ = atx.send(msg).await;
@@ -381,6 +406,8 @@ pub async fn run_router(
                                     };
                                     deliver(&hub_c, &cid, res).await;
                                 });
+                            } else {
+                                deliver(&hub, &client, rcs_unavailable_send(client_msg_id)).await;
                             }
                         } else if let Some(ref atx) = apple_tx {
                             let _ = atx.send(msg).await;
