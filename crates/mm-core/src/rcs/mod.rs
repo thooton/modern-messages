@@ -1028,7 +1028,7 @@ impl RcsHandle {
                 &tm,
             );
             if let Err(e) = grpc_unary(&host, port, PATH_SEND, &req).await {
-                self.handle_send_error(&format!("{:#}", e), single_peer).await;
+                self.handle_send_error(&creds, &format!("{:#}", e), single_peer).await;
                 return Err(e);
             }
             last_msg_id = mid;
@@ -1061,7 +1061,7 @@ impl RcsHandle {
                 &tm,
             );
             if let Err(e) = grpc_unary(&host, port, PATH_SEND, &req).await {
-                self.handle_send_error(&format!("{:#}", e), single_peer).await;
+                self.handle_send_error(&creds, &format!("{:#}", e), single_peer).await;
                 return Err(e);
             }
             last_msg_id = mid;
@@ -1223,9 +1223,18 @@ impl RcsHandle {
         Ok(to_rcs_id(&mid))
     }
 
-    async fn handle_send_error(&self, err_str: &str, single_peer: Option<&str>) {
+    async fn handle_send_error(
+        &self,
+        creds: &RcsCredentials,
+        err_str: &str,
+        single_peer: Option<&str>,
+    ) {
         if err_str.contains("DESTINATION_NON_RCS") {
             if let Some(e164) = single_peer {
+                let current = self.creds.read().await;
+                if current.as_ref() != Some(creds) {
+                    return;
+                }
                 let mut cache = self.cap_cache.write().await;
                 cache.insert(
                     e164.to_string(),
@@ -1241,7 +1250,8 @@ impl RcsHandle {
         } else if err_str.contains("NEEDS_TACHYGRAM_REGISTER")
             || err_str.contains("REGISTRATION_UNAUTHENTICATED")
         {
-            self.set_status(
+            self.set_status_for(
+                Some(creds),
                 false,
                 REG_STATE_NEEDS_PHONE,
                 "RCS registration expired or needs refresh on phone",
@@ -1943,9 +1953,20 @@ impl RcsHandle {
         }
     }
 
-    async fn set_status(&self, connected: bool, state: u8, detail: impl Into<String>) {
+    /// Ignore a delayed result from a transport that was using an old credential set.
+    async fn set_status_for(
+        &self,
+        expected: Option<&RcsCredentials>,
+        connected: bool,
+        state: u8,
+        detail: impl Into<String>,
+    ) -> bool {
         let detail = detail.into();
         let changed = {
+            let current = self.creds.read().await;
+            if current.as_ref() != expected {
+                return false;
+            }
             let mut st = self.status.write().await;
             let c = st.connected != connected || st.state != state || st.detail != detail;
             st.connected = connected;
@@ -1959,6 +1980,7 @@ impl RcsHandle {
                 self.hub.deliver_connected(enc).await;
             }
         }
+        true
     }
 }
 
@@ -1969,7 +1991,7 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
         let maybe_creds = handle.creds.read().await.clone();
         let Some(creds) = maybe_creds else {
             handle
-                .set_status(false, REG_STATE_NEEDS_PHONE, "Waiting for RCS credentials")
+                .set_status_for(None, false, REG_STATE_NEEDS_PHONE, "Waiting for RCS credentials")
                 .await;
             info!("[rcs] no credentials yet; run `mm-server rcs-import` or sync from phone");
             if reload_rx.recv().await.is_none() {
@@ -1981,7 +2003,7 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
 
         if creds.is_expired() {
             handle
-                .set_status(false, REG_STATE_NEEDS_PHONE, "RCS credentials expired; refresh on phone")
+                .set_status_for(Some(&creds), false, REG_STATE_NEEDS_PHONE, "RCS credentials expired; refresh on phone")
                 .await;
             warn!("[rcs] credentials for {} expired; waiting for refresh", redact_phone(&creds.msisdn));
             tokio::select! {
@@ -1997,7 +2019,7 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
         let (host, port) = match creds.host_and_port() {
             Ok(hp) => hp,
             Err(e) => {
-                handle.set_status(false, REG_STATE_FAILED, format!("{:#}", e)).await;
+                handle.set_status_for(Some(&creds), false, REG_STATE_FAILED, format!("{:#}", e)).await;
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 continue;
             }
@@ -2005,7 +2027,7 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
         let tok = match creds.active_auth_token() {
             Ok(t) => t,
             Err(e) => {
-                handle.set_status(false, REG_STATE_FAILED, format!("{:#}", e)).await;
+                handle.set_status_for(Some(&creds), false, REG_STATE_FAILED, format!("{:#}", e)).await;
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 continue;
             }
@@ -2036,7 +2058,8 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
                     || msg.contains("grpc-status=16")
                     || msg.contains("status 16");
                 handle
-                    .set_status(
+                    .set_status_for(
+                        Some(&creds),
                         false,
                         if is_auth { REG_STATE_NEEDS_PHONE } else { REG_STATE_FAILED },
                         if is_auth {
@@ -2074,7 +2097,7 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
                 } else {
                     REG_STATE_OK
                 };
-                handle.set_status(true, state, "Connected (battery saver)").await;
+                handle.set_status_for(Some(&creds), true, state, "Connected (battery saver)").await;
                 let poll_s = sleep_poll_secs.max(30);
                 handle.wakeup.schedule_wakeup("rcs_poll", poll_s * 1000);
                 handle.wakeup.release_wakelock("rcs_poll");
@@ -2107,7 +2130,8 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
                     || msg.contains("grpc-status=16")
                     || msg.contains("status 16");
                 handle
-                    .set_status(
+                    .set_status_for(
+                        Some(&creds),
                         false,
                         if is_auth { REG_STATE_NEEDS_PHONE } else { REG_STATE_FAILED },
                         if is_auth {
@@ -2136,7 +2160,9 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
         } else {
             REG_STATE_OK
         };
-        handle.set_status(true, state, "Connected").await;
+        if !handle.set_status_for(Some(&creds), true, state, "Connected").await {
+            continue;
+        }
         info!("[rcs] connected to Google RCS Tachygram as {}", redact_phone(&creds.msisdn));
         handle.maybe_replenish_opks(&tok, &host, port).await;
         handle.bootstrap_mls_if_configured(&creds, &tok).await;
@@ -2200,7 +2226,7 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
                 }
             }
         }
-        handle.set_status(false, REG_STATE_OK, "Reconnecting...").await;
+        handle.set_status_for(Some(&creds), false, REG_STATE_OK, "Reconnecting...").await;
     }
 }
 

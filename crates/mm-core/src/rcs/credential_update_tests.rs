@@ -51,7 +51,8 @@ async fn identical_credential_replay_keeps_connection() {
     let status = handle.update_credentials(&payload).await.unwrap();
     assert!(!status.connected);
     assert_eq!(reload.try_recv(), Ok(()));
-    handle.set_status(true, REG_STATE_OK, "Connected").await;
+    let creds = RcsCredentials::load(&dir).unwrap().unwrap();
+    handle.set_status_for(Some(&creds), true, REG_STATE_OK, "Connected").await;
 
     let status = handle.update_credentials(&payload).await.unwrap();
     assert!(status.connected);
@@ -77,5 +78,19 @@ async fn overlapping_updates_keep_disk_and_memory_in_sync() {
         let expected_msisdn = stored.as_ref().map_or("", |c| c.msisdn.as_str());
         assert_eq!(handle.status().await.msisdn, expected_msisdn);
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn delayed_results_cannot_reconnect_a_disconnected_account() {
+    let (handle, _reload, dir, payload) = fixture();
+    handle.update_credentials(&payload).await.unwrap();
+    let creds = RcsCredentials::load(&dir).unwrap().unwrap();
+    handle.clear_credentials().await.unwrap();
+    assert!(!handle.set_status_for(Some(&creds), true, REG_STATE_OK, "Connected").await);
+    let status = handle.status().await;
+    assert!(!status.connected);
+    assert_eq!(status.state, REG_STATE_NEEDS_PHONE);
+    assert_eq!(status.detail, "Not set up");
     std::fs::remove_dir_all(dir).unwrap();
 }
