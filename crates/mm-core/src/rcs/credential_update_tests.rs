@@ -94,3 +94,14 @@ async fn delayed_results_cannot_reconnect_a_disconnected_account() {
     assert_eq!(status.detail, "Not set up");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn inconclusive_online_status_is_not_a_negative_cache_entry() {
+    assert!(PeerCap::from_online_status(0, 5).is_none());
+    assert!(PeerCap::from_online_status(999, 5).is_none());
+    assert!(PeerCap::from_online_status(ONLINE_STATUS_OFFLINE, 5).unwrap().registered);
+    assert!(PeerCap::from_online_status(ONLINE_STATUS_ONLINE, 5).unwrap().registered);
+    let negative = PeerCap::from_online_status(ONLINE_STATUS_NOT_RCS, 5).unwrap();
+    assert!(!negative.registered);
+    assert_eq!(negative.updated_ms, 5);
+}

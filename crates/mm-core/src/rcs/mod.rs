@@ -41,7 +41,7 @@ use crate::rcs::wire::{
     encode_receive_messages_req, encode_revoke_messages_req, encode_send_message_req,
     encode_set_prekeys_req, unwrap_inbox_tachygram, GroupNotification, InboxMessage,
     PeerPreKeyBundle, ReceiveEvent, TachygramMessage, TachyonId, MSG_CLASS_EPHEMERAL,
-    MSG_CLASS_USER, MSG_TYPE_GROUP, ONLINE_STATUS_OFFLINE, ONLINE_STATUS_ONLINE,
+    MSG_CLASS_USER, MSG_TYPE_GROUP, ONLINE_STATUS_NOT_RCS, ONLINE_STATUS_OFFLINE, ONLINE_STATUS_ONLINE,
 };
 use crate::sink::{MessageSink, RcsCoreConfig, RcsPowerMode, WakeupDriver};
 use anyhow::{anyhow, bail, Result};
@@ -196,6 +196,17 @@ struct PeerCap {
     has_etouffee: bool,
     registration_ids: Vec<String>,
     updated_ms: u64,
+}
+
+impl PeerCap {
+    fn from_online_status(status: u64, updated_ms: u64) -> Option<Self> {
+        let registered = match status {
+            ONLINE_STATUS_ONLINE | ONLINE_STATUS_OFFLINE => true,
+            ONLINE_STATUS_NOT_RCS => false,
+            _ => return None,
+        };
+        Some(Self { registered, updated_ms, ..Self::default() })
+    }
 }
 
 /// Cloneable handle used by `router.rs` to call into the running RCS backend.
@@ -435,11 +446,12 @@ impl RcsHandle {
         let mut map: HashMap<String, PeerCap> = HashMap::new();
         match self.lookup_registered_live(&creds, &phones).await {
             Ok(results) => {
-                for u in results {
+                // A missing direct registration does not rule out federated RCS.
+                for u in results.into_iter().filter(|u| u.registered) {
                     map.insert(
                         normalize_e164(&u.phone),
                         PeerCap {
-                            registered: u.registered,
+                            registered: true,
                             has_etouffee: u.has_etouffee,
                             registration_ids: u.registration_ids,
                             updated_ms: now,
@@ -447,31 +459,19 @@ impl RcsHandle {
                     );
                 }
             }
-            Err(e) => {
-                warn!("[rcs] LookupRegistered failed: {:#}", e);
-            }
+            Err(e) => warn!("[rcs] LookupRegistered failed: {:#}", e),
         }
 
-        // For any number not registered directly on Tachygram (e.g. iOS 18+ iPhones or
-        // carrier-federated RCS hubs), fall back to UserData/GetOnlineStatus:
-        // ONLINE (2) or OFFLINE (1) means federated RCS-capable; NOT_RCS (3) means SMS-only.
+        // Only definitive answers are cacheable. In particular an RPC timeout, auth error,
+        // or UNKNOWN status must not route future messages as SMS-only for twelve hours.
         for (_, e164) in &to_query {
-            if map.get(e164).map(|c| c.registered).unwrap_or(false) {
+            if map.contains_key(e164) {
                 continue;
             }
             match self.get_online_status_live(&creds, e164).await {
                 Ok(status) => {
-                    if status == ONLINE_STATUS_ONLINE || status == ONLINE_STATUS_OFFLINE {
-                        debug!("[rcs] federated RCS detected via GetOnlineStatus (status={})", status);
-                        map.insert(
-                            e164.clone(),
-                            PeerCap {
-                                registered: true,
-                                has_etouffee: false,
-                                registration_ids: Vec::new(),
-                                updated_ms: now,
-                            },
-                        );
+                    if let Some(cap) = PeerCap::from_online_status(status, now) {
+                        map.insert(e164.clone(), cap);
                     }
                 }
                 Err(e) => {
@@ -480,20 +480,21 @@ impl RcsHandle {
             }
         }
 
+        let current = self.creds.read().await;
+        if current.as_ref() != Some(&creds) {
+            // The active line changed while the lookup was in flight.
+            return (Vec::new(), targets.to_vec());
+        }
         let mut cache = self.cap_cache.write().await;
         for (orig, e164) in to_query {
-            let cap = map.remove(&e164).unwrap_or(PeerCap {
-                registered: false,
-                has_etouffee: false,
-                registration_ids: Vec::new(),
-                updated_ms: now,
-            });
-            let ok = cap.registered;
-            cache.insert(e164, cap);
-            if ok {
+            let cap = map.get(&e164);
+            if cap.is_some_and(|cap| cap.registered) {
                 reg.push(orig);
             } else {
                 unreg.push(orig);
+            }
+            if let Some(cap) = cap {
+                cache.insert(e164, cap.clone());
             }
         }
         (reg, unreg)
