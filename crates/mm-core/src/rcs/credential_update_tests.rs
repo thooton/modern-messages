@@ -95,6 +95,28 @@ async fn delayed_results_cannot_reconnect_a_disconnected_account() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test]
+async fn changing_lines_clears_capabilities_but_renewing_the_same_line_keeps_them() {
+    let (handle, _reload, dir, payload) = fixture();
+    handle.update_credentials(&payload).await.unwrap();
+    let peer = "+12025550123";
+    let cap = PeerCap::from_online_status(ONLINE_STATUS_ONLINE, now_epoch_ms()).unwrap();
+    handle.cap_cache.write().await.insert(peer.into(), cap);
+
+    let mut next: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    next["last_update_secs"] = 100.into();
+    handle.update_credentials(&next.to_string()).await.unwrap();
+    assert!(handle.cap_cache.read().await.contains_key(peer));
+    let renewed = handle.creds.read().await.clone().unwrap();
+    assert!(handle.get_peer_cap(&renewed, peer).await.registered);
+
+    next["msisdn"] = "+15550100002".into();
+    handle.update_credentials(&next.to_string()).await.unwrap();
+    assert!(handle.cap_cache.read().await.is_empty());
+    assert!(!handle.get_peer_cap(&renewed, peer).await.registered);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn credentials_are_saved_privately_and_failed_saves_clean_up() {

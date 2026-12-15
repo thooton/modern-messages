@@ -349,12 +349,19 @@ impl RcsHandle {
             // concurrently with another update or a disconnect. Do not await after writing the
             // file until the running state agrees with it.
             let mut current = self.creds.write().await;
+            // Credentials, capability cache, then status: same order as clear_credentials.
+            let mut cache = self.cap_cache.write().await;
             let mut st = self.status.write().await;
             if current.as_ref() == Some(&new_creds) {
                 // Phones resend on reconnect. An identical replay must not restart a live stream.
                 return Ok(st.clone());
             }
             new_creds.save(&self.rcs_dir)?;
+            if current.as_ref().is_none_or(|previous| {
+                previous.msisdn != new_creds.msisdn || previous.tachyon_url != new_creds.tachyon_url
+            }) {
+                cache.clear();
+            }
             info!(
                 "[rcs] updated credentials for {} (valid until {} ms)",
                 redact_phone(&new_creds.msisdn),
@@ -406,12 +413,10 @@ impl RcsHandle {
     /// Checks RCS reachability for a batch of normalized targets (`tel:+1...`).
     /// Returns `(rcs_registered, not_registered)`.
     pub async fn check_targets(&self, targets: &[String]) -> (Vec<String>, Vec<String>) {
-        let Some(creds) = self.creds.read().await.clone() else {
+        let active = self.creds.read().await;
+        let Some(creds) = active.as_ref().filter(|creds| !creds.is_expired()).cloned() else {
             return (Vec::new(), targets.to_vec());
         };
-        if creds.is_expired() {
-            return (Vec::new(), targets.to_vec());
-        }
         let now = now_epoch_ms();
         let mut reg = Vec::new();
         let mut unreg = Vec::new();
@@ -438,6 +443,7 @@ impl RcsHandle {
             }
         }
 
+        drop(active);
         if to_query.is_empty() {
             return (reg, unreg);
         }
@@ -503,6 +509,10 @@ impl RcsHandle {
     async fn get_peer_cap(&self, creds: &RcsCredentials, e164: &str) -> PeerCap {
         let now = now_epoch_ms();
         {
+            let current = self.creds.read().await;
+            if current.as_ref() != Some(creds) {
+                return PeerCap::default();
+            }
             let cache = self.cap_cache.read().await;
             if let Some(c) = cache.get(e164) {
                 if now.saturating_sub(c.updated_ms) < CAP_TTL_MS {
@@ -511,17 +521,18 @@ impl RcsHandle {
             }
         }
         if let Ok(results) = self.lookup_registered_live(creds, &[e164.to_string()]).await {
-            if let Some(u) = results.into_iter().next() {
+            if let Some(u) = results.into_iter().find(|u| u.registered && normalize_e164(&u.phone) == e164) {
                 let cap = PeerCap {
-                    registered: u.registered,
+                    registered: true,
                     has_etouffee: u.has_etouffee,
                     registration_ids: u.registration_ids,
                     updated_ms: now,
                 };
-                self.cap_cache
-                    .write()
-                    .await
-                    .insert(e164.to_string(), cap.clone());
+                let current = self.creds.read().await;
+                if current.as_ref() != Some(creds) {
+                    return PeerCap::default();
+                }
+                self.cap_cache.write().await.insert(e164.to_string(), cap.clone());
                 return cap;
             }
         }
