@@ -21,19 +21,32 @@ const BUGLE_UA: &str = "Bugle/20230529_03_RC01 (ANDROID_CHANNEL)";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const UNARY_TIMEOUT: Duration = Duration::from_secs(25);
 
-fn tls_connector() -> Arc<TlsConnector> {
-    let mut roots = rustls::RootCertStore::empty();
-    let anchors = webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| TrustAnchor {
-        subject: ta.subject.into(),
-        subject_public_key_info: ta.spki.into(),
-        name_constraints: ta.name_constraints.map(|nc| nc.into()),
-    });
-    roots.extend(anchors);
-    let mut cfg = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    cfg.alpn_protocols = vec![b"h2".to_vec()];
-    Arc::new(TlsConnector::from(Arc::new(cfg)))
+fn tls_connector() -> &'static TlsConnector {
+    static CONNECTOR: std::sync::OnceLock<TlsConnector> = std::sync::OnceLock::new();
+    CONNECTOR.get_or_init(|| {
+        let mut roots = rustls::RootCertStore::empty();
+        let anchors = webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| TrustAnchor {
+            subject: ta.subject.into(),
+            subject_public_key_info: ta.spki.into(),
+            name_constraints: ta.name_constraints.map(|nc| nc.into()),
+        });
+        roots.extend(anchors);
+        let mut cfg = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        cfg.alpn_protocols = vec![b"h2".to_vec()];
+        TlsConnector::from(Arc::new(cfg))
+    })
+}
+
+// Dropping a Tokio JoinHandle alone detaches its task. Tie the HTTP/2 driver to its
+// request/stream so cancellation, timeouts and early errors all close the connection.
+struct ConnectionDriver(tokio::task::JoinHandle<()>);
+
+impl Drop for ConnectionDriver {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 async fn connect_h2(
@@ -41,7 +54,7 @@ async fn connect_h2(
     port: u16,
 ) -> Result<(
     h2::client::SendRequest<Bytes>,
-    tokio::task::JoinHandle<()>,
+    ConnectionDriver,
 )> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
         .await
@@ -59,9 +72,9 @@ async fn connect_h2(
     let (send_req, conn) = h2::client::handshake(tls)
         .await
         .context("HTTP/2 handshake failed")?;
-    let driver = tokio::spawn(async move {
+    let driver = ConnectionDriver(tokio::spawn(async move {
         let _ = conn.await;
-    });
+    }));
     let ready = send_req.ready().await.context("HTTP/2 client not ready")?;
     Ok((ready, driver))
 }
@@ -103,8 +116,8 @@ pub async fn grpc_unary(host: &str, port: u16, path: &str, payload: &[u8]) -> Re
 }
 
 async fn grpc_unary_inner(host: &str, port: u16, path: &str, payload: &[u8]) -> Result<Vec<u8>> {
-    let (mut client, driver) = connect_h2(host, port).await?;
     let req = build_grpc_request(host, path)?;
+    let (mut client, _driver) = connect_h2(host, port).await?;
     let (resp_fut, mut send_stream) = client
         .send_request(req, false)
         .context("failed to send gRPC request headers")?;
@@ -161,8 +174,6 @@ async fn grpc_unary_inner(host: &str, port: u16, path: &str, payload: &[u8]) -> 
         .map(|s| s.to_string())
         .or(hdr_grpc_details);
 
-    driver.abort();
-
     if !http_status.is_success() {
         bail!("gRPC {} HTTP {}", path, http_status);
     }
@@ -196,13 +207,13 @@ async fn grpc_unary_inner(host: &str, port: u16, path: &str, payload: &[u8]) -> 
 pub struct GrpcStream {
     body: h2::RecvStream,
     buf: BytesMut,
-    driver: tokio::task::JoinHandle<()>,
+    _driver: ConnectionDriver,
 }
 
 impl GrpcStream {
     pub async fn open(host: &str, port: u16, path: &str, payload: &[u8]) -> Result<Self> {
-        let (mut client, driver) = connect_h2(host, port).await?;
         let req = build_grpc_request(host, path)?;
+        let (mut client, driver) = connect_h2(host, port).await?;
         let (resp_fut, mut send_stream) = client
             .send_request(req, false)
             .context("failed to send streaming gRPC headers")?;
@@ -217,7 +228,6 @@ impl GrpcStream {
             .context("timeout waiting for ReceiveMessages headers")?
             .context("ReceiveMessages response error")?;
         if !resp.status().is_success() {
-            driver.abort();
             bail!("ReceiveMessages HTTP {}", resp.status());
         }
         if let Some(st) = resp.headers().get("grpc-status").and_then(|v| v.to_str().ok()) {
@@ -227,14 +237,13 @@ impl GrpcStream {
                     .get("grpc-message")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                driver.abort();
                 bail!("ReceiveMessages rejected: grpc-status={} msg={:?}", st, msg);
             }
         }
         Ok(Self {
             body: resp.into_body(),
             buf: BytesMut::new(),
-            driver,
+            _driver: driver,
         })
     }
 
@@ -278,12 +287,6 @@ impl GrpcStream {
                 }
             }
         }
-    }
-}
-
-impl Drop for GrpcStream {
-    fn drop(&mut self) {
-        self.driver.abort();
     }
 }
 
@@ -344,6 +347,18 @@ fn decode_tachyon_error(b64: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropping_driver_cancels_connection_task() {
+        let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel::<()>();
+        let driver = ConnectionDriver(tokio::spawn(async move {
+            let _stop_on_drop = stopped_tx;
+            std::future::pending::<()>().await;
+        }));
+        drop(driver);
+        let dropped = tokio::time::timeout(Duration::from_secs(1), stopped_rx).await;
+        assert!(matches!(dropped, Ok(Err(_))));
+    }
 
     #[test]
     fn decodes_tachyon_error_from_status_details() {
