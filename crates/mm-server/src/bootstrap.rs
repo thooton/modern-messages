@@ -49,9 +49,9 @@ pub const BOOTSTRAP_SPECS: &[BootstrapApkSpec] = &[
     BootstrapApkSpec {
         filename: "gms.apk",
         package: "com.google.android.gms",
-        version_hint: "26.49.31 (040400, armeabi-v7a)",
-        expected_sha256: "85a10559364093015b65fd7664c09bfed3a1295c3f76050356dc6c0e927d4f4c",
-        alt_filenames: &["gms.apk", "gms26.apk", "GmsCore.apk"],
+        version_hint: "23.25.18 (040300, armeabi-v7a)",
+        expected_sha256: "400c1f4b34104547aec134037aeb5ba7ba4d842e6da2f0dac1d4f8b57df9375f",
+        alt_filenames: &["gms.apk", "gms2325.apk", "GmsCore.apk"],
     },
     BootstrapApkSpec {
         filename: "bugle_bootstrap.apk",

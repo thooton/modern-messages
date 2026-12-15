@@ -96,7 +96,7 @@ enum RcsBootstrapAction {
     Status,
     /// Copy and SHA-256-verify bootstrap APKs from a local directory or explicit paths
     Import {
-        /// Directory containing gsf.apk, gms.apk (or gms26.apk), and bugle_bootstrap.apk (or bugle23.apk)
+        /// Directory containing gsf.apk, gms.apk (or gms2325.apk), and bugle_bootstrap.apk (or bugle23.apk)
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Explicit path to Google Services Framework APK (gsf.apk)

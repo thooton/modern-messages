@@ -283,7 +283,7 @@ downloads them from there by default — **no bridge server or server-side stagi
 | Filename | Package | Verified XP3800 build | Size | Pinned SHA-256 |
 | --- | --- | --- | --- | --- |
 | `gsf.apk` | `com.google.android.gsf` | `8.0.0` (API 26/27) | 3.6 MB | `20a2ce3c44305a20c6d6c2d6805152083a15b15c5b1defc81dd64d4167806e69` |
-| `gms.apk` | `com.google.android.gms` | `26.49.31 (040400)` | 165.2 MB | `85a10559364093015b65fd7664c09bfed3a1295c3f76050356dc6c0e927d4f4c` |
+| `gms.apk` | `com.google.android.gms` | `23.25.18 (040300)` | 109.1 MB | `400c1f4b34104547aec134037aeb5ba7ba4d842e6da2f0dac1d4f8b57df9375f` |
 | `bugle_bootstrap.apk` | `com.google.android.apps.messaging` | `messages.android_20230529_03_RC01` | 125.6 MB | `a3a63f77f74f4674da77ac279151452ee30ba43e1de767457047373879ea7b9d` |
 
 Requirements and caveats:
