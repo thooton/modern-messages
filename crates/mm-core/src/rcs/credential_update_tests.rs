@@ -95,6 +95,30 @@ async fn delayed_results_cannot_reconnect_a_disconnected_account() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn credentials_are_saved_privately_and_failed_saves_clean_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_handle, _reload, dir, payload) = fixture();
+    let creds = RcsCredentials::from_json_or_rcs_config(&payload).unwrap();
+    creds.save(&dir).unwrap();
+    let path = RcsCredentials::file_path(&dir);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let loaded = RcsCredentials::load(&dir).unwrap();
+    assert!(loaded.as_ref() == Some(&creds));
+    RcsCredentials::delete(&dir).unwrap();
+    RcsCredentials::delete(&dir).unwrap();
+
+    std::fs::create_dir(&path).unwrap();
+    assert!(creds.save(&dir).is_err());
+    let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert_eq!(entries.len(), 1, "a failed write must not leave another credential file");
+    assert_eq!(entries.into_iter().next().unwrap().unwrap().path(), path);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn inconclusive_online_status_is_not_a_negative_cache_entry() {
     assert!(PeerCap::from_online_status(0, 5).is_none());

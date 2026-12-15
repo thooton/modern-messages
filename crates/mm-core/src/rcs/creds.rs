@@ -4,12 +4,12 @@
 //! Supports importing directly from Google Messages' `provisioning_engine_state_cache_*.xml`
 //! (or `bugle.xml`) and live updates pushed from the paired phone via `BODY_RCS_CREDS`.
 
-use crate::sink::restrict_permissions;
 use crate::rcs::wire::decode_auth_token_payload;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -63,11 +63,11 @@ impl RcsCredentials {
 
     pub fn load(rcs_dir: &Path) -> Result<Option<Self>> {
         let p = Self::file_path(rcs_dir);
-        if !p.exists() {
-            return Ok(None);
-        }
-        let raw = fs::read_to_string(&p)
-            .with_context(|| format!("failed to read {}", p.display()))?;
+        let raw = match fs::read_to_string(&p) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("failed to read {}", p.display())),
+        };
         let creds: Self = serde_json::from_str(&raw)
             .with_context(|| format!("failed to parse {}", p.display()))?;
         Ok(Some(creds))
@@ -76,22 +76,32 @@ impl RcsCredentials {
     pub fn save(&self, rcs_dir: &Path) -> Result<()> {
         fs::create_dir_all(rcs_dir)?;
         let p = Self::file_path(rcs_dir);
-        let tmp = rcs_dir.join("credentials.json.tmp");
-        let json = serde_json::to_string_pretty(self)?;
-        fs::write(&tmp, json.as_bytes())?;
-        restrict_permissions(&tmp);
-        fs::rename(&tmp, &p)?;
-        restrict_permissions(&p);
+        let tmp = rcs_dir.join(format!(".credentials.{}.tmp", uuid::Uuid::new_v4()));
+        let json = serde_json::to_vec_pretty(self)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        let written = file.write_all(&json).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(e) = written.and_then(|()| fs::rename(&tmp, &p)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("failed to save {}", p.display()));
+        }
         Ok(())
     }
 
     pub fn delete(rcs_dir: &Path) -> Result<()> {
         let p = Self::file_path(rcs_dir);
-        if p.exists() {
-            fs::remove_file(&p)
-                .with_context(|| format!("failed to remove {}", p.display()))?;
+        match fs::remove_file(&p) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("failed to remove {}", p.display())),
         }
-        Ok(())
     }
 
     pub fn host_and_port(&self) -> Result<(String, u16)> {
