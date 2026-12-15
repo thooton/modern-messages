@@ -1889,6 +1889,28 @@ async fn bridge_session(
                             send_status(hub, &msg.client_id, SETUP_READY, &detail).await;
                         }
                     }
+                    // This backend only runs alone when `[rcs]` is off. Tell the phone instead
+                    // of dropping its credentials, or its RCS status stays "Connecting" forever.
+                    AppBody::RcsCreds { .. } | AppBody::RcsStatusReq => {
+                        warn!(
+                            "client '{}' seq={} sent RCS credentials/status request, but Google RCS is \
+                             disabled on this server; set `[rcs] enabled = true` in config.toml",
+                            msg.client_id, msg.seq
+                        );
+                        deliver(
+                            hub,
+                            &msg.client_id,
+                            AppBody::RcsStatus {
+                                connected: false,
+                                msisdn: String::new(),
+                                expires_at_ms: 0,
+                                state: REG_STATE_FAILED,
+                                detail: "RCS is disabled on the bridge server ([rcs] enabled = false)"
+                                    .into(),
+                            },
+                        )
+                        .await;
+                    }
                     other => {
                         warn!(
                             "client '{}' seq={} sent unsupported upstream body: {:?}",
