@@ -322,6 +322,29 @@ fn credentials_are_saved_privately_and_failed_saves_clean_up() {
 }
 
 #[test]
+fn inconclusive_target_lookup_is_not_reported_as_unregistered() {
+    let mut map = HashMap::new();
+    map.insert(
+        "tel:+15550001".to_string(),
+        PeerCap { registered: true, updated_ms: 10, ..PeerCap::default() },
+    );
+    map.insert(
+        "tel:+15550002".to_string(),
+        PeerCap { registered: false, updated_ms: 11, ..PeerCap::default() },
+    );
+    let to_query = vec![
+        ("tel:+15550001".to_string(), "tel:+15550001".to_string()),
+        ("tel:+15550002".to_string(), "tel:+15550002".to_string()),
+        ("tel:+15550003".to_string(), "tel:+15550003".to_string()),
+    ];
+    let (reg, unreg, updates) = classify_target_results(&to_query, &map);
+    assert_eq!(reg, vec!["tel:+15550001"]);
+    assert_eq!(unreg, vec!["tel:+15550002"]);
+    assert_eq!(updates.len(), 2);
+    assert!(updates.iter().all(|(target, _)| target != "tel:+15550003"));
+}
+
+#[test]
 fn inconclusive_online_status_is_not_a_negative_cache_entry() {
     assert!(PeerCap::from_online_status(0, 5).is_none());
     assert!(PeerCap::from_online_status(999, 5).is_none());

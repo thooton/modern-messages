@@ -212,6 +212,27 @@ impl PeerCap {
     }
 }
 
+/// Splits target lookup answers into registered, definitively unregistered, and cacheable
+/// capabilities. Targets without a definitive answer are omitted from both output lists.
+fn classify_target_results(
+    to_query: &[(String, String)],
+    map: &HashMap<String, PeerCap>,
+) -> (Vec<String>, Vec<String>, Vec<(String, PeerCap)>) {
+    let mut reg = Vec::new();
+    let mut unreg = Vec::new();
+    let mut updates = Vec::new();
+    for (orig, e164) in to_query {
+        let Some(cap) = map.get(e164) else { continue };
+        if cap.registered {
+            reg.push(orig.clone());
+        } else {
+            unreg.push(orig.clone());
+        }
+        updates.push((e164.clone(), cap.clone()));
+    }
+    (reg, unreg, updates)
+}
+
 /// Cloneable handle used by `router.rs` to call into the running RCS backend.
 #[derive(Clone)]
 pub struct RcsHandle {
@@ -655,11 +676,12 @@ impl RcsHandle {
     }
 
     /// Checks RCS reachability for a batch of normalized targets (`tel:+1...`).
-    /// Returns `(rcs_registered, not_registered)`.
+    /// Returns `(rcs_registered, not_registered)`. Targets whose lookup is inconclusive are
+    /// omitted from both lists and are not cached.
     pub async fn check_targets(&self, targets: &[String]) -> (Vec<String>, Vec<String>) {
         let active = self.creds.read().await;
         let Some(creds) = active.as_ref().filter(|creds| !creds.is_expired()).cloned() else {
-            return (Vec::new(), targets.to_vec());
+            return (Vec::new(), Vec::new());
         };
         let now = now_epoch_ms();
         let mut reg = Vec::new();
@@ -732,19 +754,17 @@ impl RcsHandle {
 
         let current = self.creds.read().await;
         if current.as_ref() != Some(&creds) {
-            // The active line changed while the lookup was in flight.
-            return (Vec::new(), targets.to_vec());
+            // The active line changed while the lookup was in flight; do not cache or report
+            // an answer from the replaced line.
+            return (Vec::new(), Vec::new());
         }
-        let mut cache = self.cap_cache.write().await;
-        for (orig, e164) in to_query {
-            let cap = map.get(&e164);
-            if cap.is_some_and(|cap| cap.registered) {
-                reg.push(orig);
-            } else {
-                unreg.push(orig);
-            }
-            if let Some(cap) = cap {
-                cache.insert(e164, cap.clone());
+        let (new_reg, new_unreg, updates) = classify_target_results(&to_query, &map);
+        reg.extend(new_reg);
+        unreg.extend(new_unreg);
+        if !updates.is_empty() {
+            let mut cache = self.cap_cache.write().await;
+            for (e164, cap) in updates {
+                cache.insert(e164, cap);
             }
         }
         (reg, unreg)
