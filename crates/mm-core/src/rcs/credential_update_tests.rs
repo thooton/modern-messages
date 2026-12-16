@@ -117,6 +117,186 @@ async fn changing_lines_clears_capabilities_but_renewing_the_same_line_keeps_the
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test]
+async fn phone_registration_fields_import_and_newer_bridge_token_wins() {
+    let (handle, mut reload, dir, payload) = fixture();
+    let mut incoming: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    incoming["phone_auth_token_b64"] = "b2xkLXRva2Vu".into();
+    incoming["phone_token_expires_ms"] = (now_epoch_ms() + 100_000).into();
+    incoming["reg_id"] = "reg-uuid-1".into();
+    incoming["pub_key_b64"] = "cHVi".into();
+    incoming["priv_key_b64"] = "cHJpdg==".into();
+    incoming["phone_key_type"] = 1.into();
+    incoming["phone_server_registration_id_b64"] = "c2VydmVy".into();
+    incoming["phone_registration_properties_b64"] = "cHJvcHM=".into();
+    handle.update_credentials(&incoming.to_string()).await.unwrap();
+    let _ = reload.try_recv();
+    let imported = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert_eq!(imported.phone_auth_token_b64.as_deref(), Some("b2xkLXRva2Vu"));
+    assert_eq!(imported.phone_key_type, 1);
+    assert_eq!(imported.priv_key_b64.as_deref(), Some("cHJpdg=="));
+    assert_eq!(
+        imported.phone_registration_properties_b64.as_deref(),
+        Some("cHJvcHM=")
+    );
+
+    // Simulate the bridge refreshing the phone token, then a slow phone replay with the old one.
+    let bridge_expiry = now_epoch_ms() + 9_000_000;
+    let mut on_disk = imported.clone();
+    on_disk.phone_auth_token_b64 = Some("bmV3ZXItdG9rZW4=".into());
+    on_disk.phone_token_expires_ms = bridge_expiry;
+    on_disk.save(&dir).unwrap();
+    *handle.creds.write().await = Some(on_disk);
+    let mut stale = incoming;
+    stale["phone_token_expires_ms"] = (now_epoch_ms() + 50_000).into();
+    handle.update_credentials(&stale.to_string()).await.unwrap();
+    let after = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert_eq!(after.phone_auth_token_b64.as_deref(), Some("bmV3ZXItdG9rZW4="));
+    assert_eq!(after.phone_token_expires_ms, bridge_expiry);
+    assert_eq!(after.priv_key_b64.as_deref(), Some("cHJpdg=="));
+
+    // A later phone config renewal with a new provisioned token still must not roll back a
+    // bridge-refreshed phone token and its identity keys.
+    let mut renewal = stale.clone();
+    renewal["prov_auth_token_b64"] = "bmV3LXByb3YtdG9rZW4=".into();
+    renewal["phone_auth_token_b64"] = "b2xkZXItdG9rZW4=".into();
+    renewal["phone_token_expires_ms"] = (now_epoch_ms() + 40_000).into();
+    renewal["pub_key_b64"] = "b2xkLXB1Yg==".into();
+    renewal["priv_key_b64"] = "b2xkLXByaXY=".into();
+    handle.update_credentials(&renewal.to_string()).await.unwrap();
+    let renewed = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert_eq!(renewed.prov_auth_token_b64, "bmV3LXByb3YtdG9rZW4=");
+    assert_eq!(renewed.phone_auth_token_b64.as_deref(), Some("bmV3ZXItdG9rZW4="));
+    assert_eq!(renewed.phone_token_expires_ms, bridge_expiry);
+    assert_eq!(renewed.pub_key_b64.as_deref(), Some("cHVi"));
+    assert_eq!(renewed.priv_key_b64.as_deref(), Some("cHJpdg=="));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn phone_registration_survives_config_replay_but_not_token_change() {
+    let (handle, mut reload, dir, payload) = fixture();
+    handle.update_credentials(&payload).await.unwrap();
+    let _ = reload.try_recv();
+    let creds = RcsCredentials::load(&dir).unwrap().unwrap();
+    handle
+        .set_status_for(Some(&creds), true, REG_STATE_OK, "Connected")
+        .await;
+    handle
+        .creds
+        .write()
+        .await
+        .as_mut()
+        .unwrap()
+        .phone_auth_token_b64 = Some("cGhvbmU=".into());
+    handle
+        .creds
+        .write()
+        .await
+        .as_mut()
+        .unwrap()
+        .phone_token_expires_ms = now_epoch_ms() + 7_000_000;
+    let registered = handle.creds.read().await.clone().unwrap();
+    registered.save(&dir).unwrap();
+
+    // A telemetry/reconnect replay of the same provisioned config must not wipe the
+    // bridge's short-lived registration token or restart the stream.
+    let status = handle.update_credentials(&payload).await.unwrap();
+    assert!(status.connected);
+    assert_eq!(reload.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    let stored = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert_eq!(stored.phone_auth_token_b64.as_deref(), Some("cGhvbmU="));
+    assert_eq!(stored.phone_token_expires_ms, registered.phone_token_expires_ms);
+
+    // A later provisioning renewal for the same line must keep the bridge-refreshed phone
+    // registration (its Curve25519 keys and server state stay valid across ACS token grants).
+    let mut renewed: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    renewed["prov_auth_token_b64"] = "bmV3".into();
+    handle.update_credentials(&renewed.to_string()).await.unwrap();
+    let stored = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert_eq!(stored.prov_auth_token_b64, "bmV3");
+    assert_eq!(stored.phone_auth_token_b64.as_deref(), Some("cGhvbmU="));
+    assert_eq!(stored.phone_token_expires_ms, registered.phone_token_expires_ms);
+
+    // A newer phone-supplied registration token still replaces it (fresh setup on the phone).
+    let mut fresh: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    fresh["prov_auth_token_b64"] = "bmV3".into();
+    fresh["phone_auth_token_b64"] = "ZnJlc2g=".into();
+    fresh["phone_token_expires_ms"] = (registered.phone_token_expires_ms + 1_000).into();
+    handle.update_credentials(&fresh.to_string()).await.unwrap();
+    let stored = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert_eq!(stored.phone_auth_token_b64.as_deref(), Some("ZnJlc2g="));
+    assert_eq!(
+        stored.phone_token_expires_ms,
+        registered.phone_token_expires_ms + 1_000
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn rejected_phone_token_is_cleared_without_touching_provisioned_token() {
+    let (handle, mut reload, dir, payload) = fixture();
+    handle.update_credentials(&payload).await.unwrap();
+    let _ = reload.try_recv();
+    let mut creds = handle.creds.read().await.clone().unwrap();
+    creds.phone_auth_token_b64 = Some("b2xk".into());
+    creds.phone_token_expires_ms = now_epoch_ms() + 60_000;
+    creds.pub_key_b64 = Some("b2xkLXB1Yg==".into());
+    creds.priv_key_b64 = Some("b2xkLXByaXY=".into());
+    creds.phone_key_type = 1;
+    creds.save(&dir).unwrap();
+    *handle.creds.write().await = Some(creds.clone());
+
+    let updated = handle.invalidate_phone_token(&creds).await.unwrap();
+    assert!(updated.phone_auth_token_b64.is_none());
+    assert_eq!(updated.phone_token_expires_ms, 0);
+    assert_eq!(updated.prov_auth_token_b64, creds.prov_auth_token_b64);
+    assert_eq!(RcsCredentials::load(&dir).unwrap(), Some(updated.clone()));
+    assert_eq!(updated.phone_token_rejected_b64.as_deref(), Some("b2xk"));
+    assert!(handle.invalidate_phone_token(&creds).await.is_none());
+
+    // A slow/stale phone replay of the rejected token (with its old keys) must stay inactive,
+    // while a fresh registration token from a new setup is accepted.
+    let mut stale: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    stale["phone_auth_token_b64"] = "b2xk".into();
+    stale["phone_token_expires_ms"] = (now_epoch_ms() + 50_000).into();
+    stale["pub_key_b64"] = "b2xkLXB1Yg==".into();
+    stale["priv_key_b64"] = "b2xkLXByaXY=".into();
+    stale["phone_key_type"] = 1.into();
+    handle.update_credentials(&stale.to_string()).await.unwrap();
+    let stored = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert!(stored.phone_auth_token_b64.is_none());
+    assert_eq!(stored.phone_token_expires_ms, 0);
+    assert_eq!(stored.phone_token_rejected_b64.as_deref(), Some("b2xk"));
+    assert_eq!(stored.pub_key_b64.as_deref(), Some("b2xkLXB1Yg=="));
+
+    let mut fresh = stale.clone();
+    fresh["phone_auth_token_b64"] = "ZnJlc2g=".into();
+    fresh["phone_token_expires_ms"] = (now_epoch_ms() + 80_000).into();
+    handle.update_credentials(&fresh.to_string()).await.unwrap();
+    let stored = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert_eq!(stored.phone_auth_token_b64.as_deref(), Some("ZnJlc2g="));
+    assert_eq!(stored.phone_token_rejected_b64, None);
+
+    *handle.creds.write().await = Some(creds.clone());
+    creds.save(&dir).unwrap();
+    let _ = reload.try_recv();
+    handle
+        .set_status_for(Some(&creds), true, REG_STATE_OK, "Connected")
+        .await;
+    handle
+        .handle_send_error(&creds, "RPC failed: NEEDS_TACHYGRAM_REGISTER", Some("+15550100002"))
+        .await;
+    assert_eq!(reload.try_recv(), Ok(()));
+    let status = handle.status().await;
+    assert!(!status.connected);
+    assert_eq!(status.state, REG_STATE_NEEDS_PHONE);
+    let stored = RcsCredentials::load(&dir).unwrap().unwrap();
+    assert!(stored.phone_auth_token_b64.is_none());
+    assert_eq!(stored.prov_auth_token_b64, creds.prov_auth_token_b64);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn credentials_are_saved_privately_and_failed_saves_clean_up() {

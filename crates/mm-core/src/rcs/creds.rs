@@ -29,6 +29,10 @@ pub struct RcsCredentials {
     /// Expiry of `phone_auth_token_b64` in epoch ms.
     #[serde(default)]
     pub phone_token_expires_ms: u64,
+    /// Last phone token rejected by the server; stale handset replays of this token are ignored
+    /// until a different token arrives or RegisterRefresh issues a new one.
+    #[serde(default)]
+    pub phone_token_rejected_b64: Option<String>,
     /// Expiry of the provisioned Jibe config (`mLastUpdateSecs + mValiditySecs`) in epoch ms.
     pub valid_until_ms: u64,
     /// Last provisioning config update timestamp in epoch seconds (for deduplicating syncs).
@@ -42,6 +46,15 @@ pub struct RcsCredentials {
     pub pub_key_b64: Option<String>,
     #[serde(default)]
     pub priv_key_b64: Option<String>,
+    /// Tachyon identity key type (1 = Curve25519).
+    #[serde(default)]
+    pub phone_key_type: u32,
+    /// Server-issued registration ID bytes (base64), distinct from the local row ID.
+    #[serde(default)]
+    pub phone_server_registration_id_b64: Option<String>,
+    /// Opaque registration_properties blob from the helper settings row (base64).
+    #[serde(default)]
+    pub phone_registration_properties_b64: Option<String>,
     /// Optional GSMA UP 3.0 / Google KDS endpoint (`prod-rcs-us-keydelivery-pa.googleapis.com:443`).
     #[serde(default)]
     pub kds_url: Option<String>,
@@ -249,18 +262,37 @@ fn parse_rcs_config_json(json_str: &str, msisdn_hint: Option<&str>) -> Result<Rc
         tachyon_url,
         ft_url,
         prov_auth_token_b64: base64::engine::general_purpose::STANDARD.encode(&tok_bytes),
-        phone_auth_token_b64: None,
-        phone_token_expires_ms: 0,
+        phone_auth_token_b64: parse_optional_b64(&v, "phone_auth_token_b64"),
+        phone_token_expires_ms: v.get("phone_token_expires_ms").and_then(|x| x.as_u64()).unwrap_or(0),
+        phone_token_rejected_b64: None,
         valid_until_ms,
         last_update_secs: last_update,
-        reg_id: None,
-        pub_key_b64: None,
-        priv_key_b64: None,
+        reg_id: v.get("reg_id").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        pub_key_b64: parse_optional_b64(&v, "pub_key_b64"),
+        priv_key_b64: parse_optional_b64(&v, "priv_key_b64"),
+        phone_key_type: v.get("phone_key_type").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+        phone_server_registration_id_b64: parse_optional_b64(
+            &v,
+            "phone_server_registration_id_b64",
+        ),
+        phone_registration_properties_b64: parse_optional_b64(
+            &v,
+            "phone_registration_properties_b64",
+        ),
         kds_url,
         mls_signed_identity_proof_b64,
         mls_signed_identity_expiry_secs,
         mls_acs_public_identity_key_b64,
     })
+}
+
+fn parse_optional_b64(v: &serde_json::Value, key: &str) -> Option<String> {
+    let raw = v.get(key).and_then(|x| x.as_str()).map(str::trim)?;
+    if raw.is_empty() {
+        return None;
+    }
+    // Validate here so malformed bridge state is ignored instead of poisoning auth later.
+    decode_b64_flexible(raw).ok().map(|_| raw.to_string())
 }
 
 fn parse_host_port(raw: &str) -> Result<(String, u16)> {

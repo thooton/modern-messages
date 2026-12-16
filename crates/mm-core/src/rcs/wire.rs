@@ -4,6 +4,7 @@
 //! verified live against `instantmessaging-pa-jms-us.googleapis.com:443`.
 
 use anyhow::{bail, Result};
+use base64::Engine as _;
 use uuid::Uuid;
 
 pub const APP_RCS: &str = "RCS";
@@ -212,19 +213,215 @@ impl TachyonId {
     }
 }
 
+fn write_client_info(ci: &mut ProtoWriter) {
+    // Matches Bugle 20230529_03_RC01 Lauuq.c ClientInfo
+    ci.varint(3, 20230529);
+    ci.varint(4, 3);
+    ci.varint(5, 1);
+    ci.varint(7, 4); // API version 4
+    ci.varint(9, 1); // Platform ANDROID
+    ci.string(10, "messages.android_20230529_03_RC01.phone_dynamic");
+}
+
 pub fn write_request_header(w: &mut ProtoWriter, auth_token: &[u8]) {
     w.string(1, &Uuid::new_v4().to_string());
     w.string(3, APP_RCS);
     w.bytes(6, auth_token);
-    w.message(7, |ci| {
-        // Matches Bugle 20230529_03_RC01 Lauuq.c ClientInfo
-        ci.varint(3, 20230529);
-        ci.varint(4, 3);
-        ci.varint(5, 1);
-        ci.varint(7, 4); // API version 4
-        ci.varint(9, 1); // Platform ANDROID
-        ci.string(10, "messages.android_20230529_03_RC01.phone_dynamic");
+    w.message(7, write_client_info);
+}
+
+/// Re-encodes the inner provisioned token into the URL-safe `mTachyonAuthToken` string.
+/// Registration's token field takes that string, while other RPCs take the decoded bytes.
+pub fn registration_token_string(inner_token: &[u8]) -> String {
+    let mut wrapped = ProtoWriter::new();
+    wrapped.bytes(1, inner_token);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(wrapped.into_bytes())
+}
+
+/// `Registration/Register` request (`Ldbvx`): wire 6 header, 10 phone metadata,
+/// 18 common context, 26 RCS token. Unlike other RPC headers, Register carries no token
+/// in the header itself; sending raw token bytes in field 6 was the wrong shape.
+pub fn encode_register_request(
+    phone: &str,
+    provisioned_token: &[u8],
+    droidguard: Option<&str>,
+) -> Vec<u8> {
+    let mut w = ProtoWriter::new();
+    w.message(6, |h| {
+        h.string(1, &Uuid::new_v4().to_string());
+        h.string(3, APP_RCS);
+        h.message(7, write_client_info);
     });
+    w.message(10, |meta| {
+        meta.varint(1, 1); // PHONE_NUMBER
+        meta.string(2, phone);
+        meta.string(3, APP_RCS);
+    });
+    w.message(18, |ctx| {
+        ctx.string(8, "en-US");
+        if let Some(dg) = droidguard {
+            ctx.string(7, dg);
+        }
+    });
+    w.message(26, |token| {
+        token.string(1, &registration_token_string(provisioned_token));
+        token.varint(2, 1); // fail_invalid_rcs_token (Bugle default)
+    });
+    w.into_bytes()
+}
+
+fn sign_field(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn sign_field_i32(out: &mut Vec<u8>, value: i32) {
+    sign_field(out, &value.to_le_bytes());
+}
+
+fn sign_field_i64(out: &mut Vec<u8>, value: i64) {
+    sign_field(out, &value.to_le_bytes());
+}
+
+/// Signed message for `Registration/RegisterRefresh` (avmp.apply): length-prefixed fields
+/// app, phone type, phone, GCM token (empty), register-data bytes/string (empty), public key
+/// type, public key and issued-at microseconds. The web-safe helper matches Lauvo.c/d + cthi.b.
+pub fn register_refresh_signing_payload(
+    phone: &str,
+    public_key: &[u8],
+    key_type: i32,
+    issued_at_usec: i64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    sign_field(&mut out, APP_RCS.as_bytes());
+    sign_field_i32(&mut out, 1);
+    sign_field(&mut out, phone.as_bytes());
+    sign_field(&mut out, b"");
+    sign_field(&mut out, b"");
+    sign_field(&mut out, b"");
+    sign_field_i32(&mut out, key_type);
+    sign_field(&mut out, public_key);
+    sign_field_i64(&mut out, issued_at_usec);
+    out
+}
+
+pub fn encode_register_refresh_request(
+    phone: &str,
+    public_key: &[u8],
+    key_type: i32,
+    issued_at_usec: i64,
+    signature: &[u8],
+) -> Vec<u8> {
+    let mut w = ProtoWriter::new();
+    w.message(1, |h| {
+        h.string(1, &Uuid::new_v4().to_string());
+        h.string(3, APP_RCS);
+        h.message(7, write_client_info);
+    });
+    w.message(2, |meta| {
+        meta.varint(1, 1);
+        meta.string(2, phone);
+        meta.string(3, APP_RCS);
+    });
+    w.varint(3, issued_at_usec.max(0) as u64);
+    w.bytes(4, signature);
+    w.message(13, |ctx| {
+        ctx.message(6, |pk| {
+            pk.varint(1, key_type.max(0) as u64);
+            pk.bytes(2, public_key);
+        });
+        ctx.string(8, "en-US");
+    });
+    w.varint(16, 2);
+    w.into_bytes()
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RegisterRefreshResponse {
+    pub phone_token: Option<Vec<u8>>,
+    pub validity_ms: u64,
+    pub retry_with_server_timestamp: bool,
+    pub server_timestamp: i64,
+    pub warning: Option<u64>,
+    pub registration_id: Option<Vec<u8>>,
+}
+
+pub fn decode_register_refresh_response(data: &[u8]) -> Result<RegisterRefreshResponse> {
+    let mut out = RegisterRefreshResponse::default();
+    let mut r = ProtoReader::new(data);
+    while let Some((field, val)) = r.next_field()? {
+        match (field, val) {
+            (2, WireVal::Bytes(b)) => {
+                let mut inner = ProtoReader::new(b);
+                while let Some((f, v)) = inner.next_field()? {
+                    match (f, v) {
+                        (1, WireVal::Bytes(t)) if !t.is_empty() => out.phone_token = Some(t.to_vec()),
+                        (2, WireVal::Varint(us)) => out.validity_ms = us / 1000,
+                        _ => {}
+                    }
+                }
+            }
+            (3, WireVal::Varint(v)) => out.retry_with_server_timestamp = v != 0,
+            (4, WireVal::Varint(v)) => out.server_timestamp = v as i64,
+            (6, WireVal::Bytes(b)) => {
+                let mut inner = ProtoReader::new(b);
+                while let Some((f, v)) = inner.next_field()? {
+                    if f == 1 {
+                        if let WireVal::Varint(w) = v {
+                            out.warning = Some(w);
+                        }
+                    }
+                }
+            }
+            (8, WireVal::Bytes(b)) => out.registration_id = Some(b.to_vec()),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RegisterResponse {
+    /// Server accepted the registration immediately. False can mean SMS OTP verification.
+    pub verified: bool,
+    /// Short-lived phone auth token, when the server issued one.
+    pub phone_token: Option<Vec<u8>>,
+    /// Phone token validity in milliseconds (server returns microseconds).
+    pub validity_ms: u64,
+    /// Optional warning enum (`dbyy.1`).
+    pub warning: Option<u64>,
+}
+
+pub fn decode_register_response(data: &[u8]) -> Result<RegisterResponse> {
+    let mut out = RegisterResponse::default();
+    let mut r = ProtoReader::new(data);
+    while let Some((field, val)) = r.next_field()? {
+        match (field, val) {
+            (2, WireVal::Varint(v)) => out.verified = v != 0,
+            (5, WireVal::Bytes(b)) => {
+                let mut inner = ProtoReader::new(b);
+                while let Some((f, v)) = inner.next_field()? {
+                    match (f, v) {
+                        (1, WireVal::Bytes(t)) if !t.is_empty() => out.phone_token = Some(t.to_vec()),
+                        (2, WireVal::Varint(us)) => out.validity_ms = us / 1000,
+                        _ => {}
+                    }
+                }
+            }
+            (9, WireVal::Bytes(b)) => {
+                let mut inner = ProtoReader::new(b);
+                while let Some((f, v)) = inner.next_field()? {
+                    if f == 1 {
+                        if let WireVal::Varint(w) = v {
+                            out.warning = Some(w);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 // -----------------------------------------------------------------------------
@@ -992,5 +1189,168 @@ mod tests {
         assert_eq!(dec.contents[0].mime_type, "text/plain");
         assert_eq!(dec.contents[0].content, b"hello rcs");
         assert_eq!(dec.header("In-Reply-To-Message-Id"), Some("msg-123"));
+    }
+
+    #[test]
+    fn registration_request_matches_register_proto() {
+        let inner = b"\xde\xad\xbe\xefphone-token";
+        let enc = encode_register_request("+15550100001", inner, None);
+        let mut top = ProtoReader::new(&enc);
+        let mut fields = Vec::new();
+        while let Some((f, v)) = top.next_field().unwrap() {
+            fields.push((f, v));
+        }
+        assert_eq!(fields.iter().map(|(f, _)| *f).collect::<Vec<_>>(), vec![6, 10, 18, 26]);
+
+        let WireVal::Bytes(header) = fields[0].1 else { panic!("header") };
+        let mut hr = ProtoReader::new(header);
+        let mut hf = Vec::new();
+        while let Some((f, v)) = hr.next_field().unwrap() {
+            hf.push((f, v));
+        }
+        assert_eq!(hf.iter().map(|(f, _)| *f).collect::<Vec<_>>(), vec![1, 3, 7]);
+        assert!(matches!(hf[0].1, WireVal::Bytes(b) if b.len() == 36));
+        assert!(matches!(hf[1].1, WireVal::Bytes(b) if b == b"RCS"));
+
+        let WireVal::Bytes(meta) = fields[1].1 else { panic!("metadata") };
+        let mut mr = ProtoReader::new(meta);
+        let mut mf = Vec::new();
+        while let Some((f, v)) = mr.next_field().unwrap() {
+            mf.push((f, v));
+        }
+        assert_eq!(mf.len(), 3);
+        assert!(matches!(mf[0], (1, WireVal::Varint(1))));
+        assert!(matches!(mf[1].1, WireVal::Bytes(b) if b == b"+15550100001"));
+        assert!(matches!(mf[2].1, WireVal::Bytes(b) if b == b"RCS"));
+
+        let WireVal::Bytes(token) = fields[3].1 else { panic!("token") };
+        let mut tr = ProtoReader::new(token);
+        let mut raw = String::new();
+        let mut flag = 0;
+        while let Some((f, v)) = tr.next_field().unwrap() {
+            match (f, v) {
+                (1, WireVal::Bytes(b)) => raw = String::from_utf8(b.to_vec()).unwrap(),
+                (2, WireVal::Varint(n)) => flag = n,
+                _ => {}
+            }
+        }
+        assert_eq!(flag, 1);
+        assert_eq!(raw, registration_token_string(inner));
+        assert!(!raw.contains('='));
+        // Decoding the registration string must yield the original inner token.
+        let wrapped = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw).unwrap();
+        let mut wr = ProtoReader::new(&wrapped);
+        let (field, WireVal::Bytes(inner_token)) = wr.next_field().unwrap().unwrap() else {
+            panic!("token wrapper")
+        };
+        assert_eq!(field, 1);
+        assert_eq!(inner_token, inner);
+        assert!(wr.next_field().unwrap().is_none());
+    }
+
+    #[test]
+    fn register_refresh_request_and_signature_payload_match_bugle() {
+        let pub_key = [0x05u8].iter().copied().chain(0u8..32).collect::<Vec<_>>();
+        let payload = register_refresh_signing_payload("+15550100001", &pub_key, 1, 1_700_000_000_123_456);
+        let mut expected = Vec::new();
+        let mut append = |bytes: &[u8]| {
+            expected.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            expected.extend_from_slice(bytes);
+        };
+        append(b"RCS");
+        append(&1i32.to_le_bytes());
+        append(b"+15550100001");
+        append(b"");
+        append(b"");
+        append(b"");
+        append(&1i32.to_le_bytes());
+        append(&pub_key);
+        append(&1_700_000_000_123_456i64.to_le_bytes());
+        assert_eq!(payload, expected);
+
+        let req = encode_register_refresh_request(
+            "+15550100001", &pub_key, 1, 1_700_000_000_123_456, b"sig-bytes",
+        );
+        let mut r = ProtoReader::new(&req);
+        let mut nums = Vec::new();
+        let mut sig = Vec::new();
+        let mut ctx_has_pub = false;
+        while let Some((f, v)) = r.next_field().unwrap() {
+            nums.push(f);
+            if f == 4 {
+                if let WireVal::Bytes(b) = v { sig = b.to_vec(); }
+            }
+            if f == 13 {
+                if let WireVal::Bytes(b) = v {
+                    let mut cr = ProtoReader::new(b);
+                    while let Some((cf, cv)) = cr.next_field().unwrap() {
+                        if cf == 6 {
+                            if let WireVal::Bytes(pk) = cv {
+                                let mut pk_r = ProtoReader::new(pk);
+                                while let Some((pf, pv)) = pk_r.next_field().unwrap() {
+                                    if pf == 2 {
+                                        if let WireVal::Bytes(kb) = pv { ctx_has_pub = kb == pub_key.as_slice(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(nums, vec![1, 2, 3, 4, 13, 16]);
+        assert_eq!(sig, b"sig-bytes");
+        assert!(ctx_has_pub);
+
+        let mut outer = ProtoWriter::new();
+        outer.message(2, |t| {
+            t.bytes(1, b"new-phone-token");
+            t.varint(2, 86_400_000_000);
+        });
+        outer.varint(3, 0);
+        outer.message(6, |w| w.varint(1, 1));
+        outer.bytes(8, b"registration-uuid");
+        let dec = decode_register_refresh_response(&outer.into_bytes()).unwrap();
+        assert_eq!(dec.phone_token.as_deref(), Some(&b"new-phone-token"[..]));
+        assert_eq!(dec.validity_ms, 86_400_000);
+        assert!(!dec.retry_with_server_timestamp);
+        assert_eq!(dec.warning, Some(1));
+        assert_eq!(dec.registration_id.as_deref(), Some(&b"registration-uuid"[..]));
+    }
+
+    #[test]
+    fn register_refresh_signing_key_uses_raw_ed25519_seed() {
+        let seed = [7u8; 32];
+        let pkey = openssl::pkey::PKey::private_key_from_raw_bytes(
+            &seed, openssl::pkey::Id::ED25519,
+        ).unwrap();
+        let mut signer = openssl::sign::Signer::new_without_digest(&pkey).unwrap();
+        let sig = signer.sign_oneshot_to_vec(b"signed-register-refresh").unwrap();
+        assert_eq!(sig.len(), 64);
+        let pub_raw = pkey.raw_public_key().unwrap();
+        assert_eq!(pub_raw.len(), 32);
+    }
+
+    #[test]
+    fn register_response_requires_verified_token() {
+        let mut outer = ProtoWriter::new();
+        outer.varint(2, 1);
+        outer.message(5, |inner| {
+            inner.bytes(1, b"\x01\x02phone-token");
+            inner.varint(2, 7_200_000_000);
+        });
+        outer.message(9, |warning| warning.varint(1, 3));
+        let dec = decode_register_response(&outer.into_bytes()).unwrap();
+        assert!(dec.verified);
+        assert_eq!(dec.phone_token.as_deref(), Some(&b"\x01\x02phone-token"[..]));
+        assert_eq!(dec.validity_ms, 7_200_000);
+        assert_eq!(dec.warning, Some(3));
+
+        let mut unverified = ProtoWriter::new();
+        unverified.varint(2, 0);
+        unverified.message(5, |inner| inner.bytes(1, b"challenge-token"));
+        let dec = decode_register_response(&unverified.into_bytes()).unwrap();
+        assert!(!dec.verified);
+        assert_eq!(dec.phone_token.as_deref(), Some(&b"challenge-token"[..]));
     }
 }

@@ -34,17 +34,18 @@ use crate::rcs::privacy::redact_phone;
 use crate::rcs::wire::{
     decode_create_group_resp, decode_get_group_info_resp, decode_get_online_status_resp,
     decode_get_prekey_batch_resp, decode_group_message, decode_lookup_registered_resp,
-    decode_pull_messages_resp, decode_receive_event, encode_ack_messages_req,
-    encode_add_group_users_req, encode_change_group_profile_req, encode_create_group_req,
-    encode_get_group_info_req, encode_get_online_status_req, encode_get_prekey_batch_req,
-    encode_kick_group_users_req, encode_lookup_registered_req, encode_pull_messages_req,
-    encode_receive_messages_req, encode_revoke_messages_req, encode_send_message_req,
-    encode_set_prekeys_req, unwrap_inbox_tachygram, GroupNotification, InboxMessage,
+    decode_pull_messages_resp, decode_receive_event, decode_register_refresh_response,
+    encode_ack_messages_req, encode_add_group_users_req, encode_change_group_profile_req,
+    encode_create_group_req, encode_get_group_info_req, encode_get_online_status_req,
+    encode_get_prekey_batch_req, encode_kick_group_users_req, encode_lookup_registered_req,
+    encode_pull_messages_req, encode_receive_messages_req, encode_register_refresh_request,
+    encode_revoke_messages_req, encode_send_message_req, encode_set_prekeys_req,
+    register_refresh_signing_payload, unwrap_inbox_tachygram, GroupNotification, InboxMessage,
     PeerPreKeyBundle, ReceiveEvent, TachygramMessage, TachyonId, MSG_CLASS_EPHEMERAL,
     MSG_CLASS_USER, MSG_TYPE_GROUP, ONLINE_STATUS_NOT_RCS, ONLINE_STATUS_OFFLINE, ONLINE_STATUS_ONLINE,
 };
 use crate::sink::{MessageSink, RcsCoreConfig, RcsPowerMode, WakeupDriver};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,8 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(35);
 
 const PATH_LOOKUP: &str =
     "/google.internal.communications.instantmessaging.v1.Registration/LookupRegistered";
+const PATH_REGISTER_REFRESH: &str =
+    "/google.internal.communications.instantmessaging.v1.Registration/RegisterRefresh";
 const PATH_GET_PREKEY_BATCH: &str =
     "/google.internal.communications.instantmessaging.v1.Registration/GetPreKeyBatch";
 const PATH_SET_PREKEYS: &str =
@@ -221,6 +224,7 @@ pub struct RcsHandle {
     cap_cache: Arc<RwLock<HashMap<String, PeerCap>>>,
     status: Arc<RwLock<RcsStatusSnapshot>>,
     reload_tx: mpsc::Sender<()>,
+    last_phone_refresh_attempt_ms: Arc<AtomicU64>,
     strip_media_metadata: bool,
     sanitize_filenames: bool,
     send_delivery_receipts: bool,
@@ -270,6 +274,7 @@ impl RcsHandle {
                 cap_cache: Arc::new(RwLock::new(HashMap::new())),
                 status: Arc::new(RwLock::new(initial_status)),
                 reload_tx,
+                last_phone_refresh_attempt_ms: Arc::new(AtomicU64::new(0)),
                 strip_media_metadata: cfg.strip_media_metadata,
                 sanitize_filenames: cfg.sanitize_filenames,
                 send_delivery_receipts: cfg.send_delivery_receipts,
@@ -296,6 +301,170 @@ impl RcsHandle {
     /// the `"rcs_poll"` wakeup during screen-off Doze).
     pub fn trigger_pull_now(&self) {
         let _ = self.reload_tx.try_send(());
+    }
+
+    fn claim_phone_refresh(&self) -> bool {
+        let now = now_epoch_ms();
+        let prev = self.last_phone_refresh_attempt_ms.load(Ordering::Relaxed);
+        if prev != 0 && now >= prev && now.saturating_sub(prev) < 5 * 60_000 {
+            return false;
+        }
+        self.last_phone_refresh_attempt_ms
+            .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    /// Renews the phone registration token using the Curve25519 identity key exported from
+    /// lighter_registration.db. Initial registration still happens on the phone with DroidGuard;
+    /// this signed RegisterRefresh keeps that registration alive without requiring attestation.
+    async fn try_refresh_phone_token(&self, creds: &RcsCredentials) -> Result<Option<RcsCredentials>> {
+        use base64::Engine as _;
+        let priv_b64 = creds.priv_key_b64.as_deref().unwrap_or("");
+        let pub_b64 = creds.pub_key_b64.as_deref().unwrap_or("");
+        let priv_bytes = base64::engine::general_purpose::STANDARD
+            .decode(priv_b64.trim())
+            .context("invalid phone identity private key")?;
+        let mut pub_key = base64::engine::general_purpose::STANDARD
+            .decode(pub_b64.trim())
+            .context("invalid phone identity public key")?;
+        if priv_bytes.len() != 32 {
+            bail!("unsupported phone identity key length {}", priv_bytes.len());
+        }
+        if pub_key.len() == 32 {
+            let mut prefixed = Vec::with_capacity(33);
+            prefixed.push(5u8);
+            prefixed.extend_from_slice(&pub_key);
+            pub_key = prefixed;
+        }
+        let key_type = if creds.phone_key_type > 0 { creds.phone_key_type as i32 } else { 1 };
+        let (host, port) = creds.host_and_port()?;
+        let mut issued_at_usec = (now_epoch_ms() as i64).saturating_mul(1000);
+        for attempt in 0..2 {
+            let payload = register_refresh_signing_payload(
+                &creds.msisdn,
+                &pub_key,
+                key_type,
+                issued_at_usec,
+            );
+            let pkey = openssl::pkey::PKey::private_key_from_raw_bytes(
+                &priv_bytes,
+                openssl::pkey::Id::ED25519,
+            )
+            .context("invalid Ed25519 phone identity key")?;
+            let mut signer = openssl::sign::Signer::new_without_digest(&pkey)
+                .context("could not create Ed25519 signer")?;
+            let signature = signer
+                .sign_oneshot_to_vec(&payload)
+                .context("could not sign RegisterRefresh")?;
+            let req = encode_register_refresh_request(
+                &creds.msisdn,
+                &pub_key,
+                key_type,
+                issued_at_usec,
+                &signature,
+            );
+            let resp = grpc_unary(&host, port, PATH_REGISTER_REFRESH, &req).await?;
+            let decoded = decode_register_refresh_response(&resp)?;
+            if let Some(token) = decoded.phone_token.filter(|t| !t.is_empty()) {
+                let validity_ms = if decoded.validity_ms > 0 {
+                    decoded.validity_ms
+                } else {
+                    2 * 3600 * 1000
+                };
+                let expires = now_epoch_ms().saturating_add(validity_ms);
+                let mut current = self.creds.write().await;
+                if current.as_ref() != Some(creds) {
+                    return Ok(None);
+                }
+                let mut updated = creds.clone();
+                updated.phone_auth_token_b64 =
+                    Some(base64::engine::general_purpose::STANDARD.encode(&token));
+                updated.phone_token_expires_ms = expires;
+                updated.phone_token_rejected_b64 = None;
+                if let Some(reg_id) = decoded.registration_id.filter(|r| !r.is_empty()) {
+                    updated.phone_server_registration_id_b64 =
+                        Some(base64::engine::general_purpose::STANDARD.encode(&reg_id));
+                    updated.reg_id = Some(String::from_utf8_lossy(&reg_id).into_owned());
+                }
+                updated.save(&self.rcs_dir)?;
+                *current = Some(updated.clone());
+                info!(
+                    "[rcs] refreshed phone registration for {} (valid {}s)",
+                    redact_phone(&creds.msisdn),
+                    validity_ms / 1000
+                );
+                return Ok(Some(updated));
+            }
+            if attempt == 0 && decoded.retry_with_server_timestamp && decoded.server_timestamp > 0 {
+                issued_at_usec = decoded.server_timestamp;
+                continue;
+            }
+            bail!(
+                "RegisterRefresh response had no phone auth token (warning={:?})",
+                decoded.warning
+            );
+        }
+        unreachable!("refresh loop always returns on second attempt")
+    }
+
+    /// Reads active credentials for an outgoing request, proactively renewing a stale phone token
+    /// before the first send after expiry instead of waiting for the server to reject it.
+    async fn read_creds_for_send(&self) -> Result<RcsCredentials> {
+        let creds = self
+            .creds
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| anyhow!("RCS not configured"))?;
+        let phone_token_fresh = creds
+            .phone_auth_token_b64
+            .as_ref()
+            .is_some_and(|t| !t.trim().is_empty())
+            && creds.phone_token_expires_ms > now_epoch_ms().saturating_add(5 * 60_000);
+        let has_identity_keys = creds.priv_key_b64.as_deref().is_some_and(|s| !s.trim().is_empty())
+            && creds.pub_key_b64.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if !phone_token_fresh && has_identity_keys && self.claim_phone_refresh() {
+            match self.try_refresh_phone_token(&creds).await {
+                Ok(Some(updated)) => return Ok(updated),
+                Ok(None) => {
+                    return self
+                        .creds
+                        .read()
+                        .await
+                        .clone()
+                        .ok_or_else(|| anyhow!("RCS credentials changed during refresh"));
+                }
+                Err(e) => warn!(
+                    "[rcs] phone registration refresh for {} failed: {:#}",
+                    redact_phone(&creds.msisdn),
+                    e
+                ),
+            }
+        }
+        Ok(creds)
+    }
+
+    /// Drops a rejected phone token without touching the provisioned renewal token.
+    async fn invalidate_phone_token(&self, creds: &RcsCredentials) -> Option<RcsCredentials> {
+        if creds.phone_auth_token_b64.is_none() && creds.phone_token_expires_ms == 0 {
+            return None;
+        }
+        let mut current = self.creds.write().await;
+        if current.as_ref() != Some(creds) {
+            return None;
+        }
+        let mut updated = creds.clone();
+        if creds.phone_auth_token_b64.is_some() {
+            updated.phone_token_rejected_b64 = creds.phone_auth_token_b64.clone();
+        }
+        updated.phone_auth_token_b64 = None;
+        updated.phone_token_expires_ms = 0;
+        if let Err(e) = updated.save(&self.rcs_dir) {
+            warn!("[rcs] failed to persist cleared phone token: {:#}", e);
+            return None;
+        }
+        *current = Some(updated.clone());
+        Some(updated)
     }
 
     /// Extends live streaming for 60s after an outgoing send so immediate replies arrive instantly.
@@ -343,7 +512,7 @@ impl RcsHandle {
                 return self.clear_credentials().await;
             }
         }
-        let new_creds = RcsCredentials::from_json_or_rcs_config(raw_json)?;
+        let mut new_creds = RcsCredentials::from_json_or_rcs_config(raw_json)?;
         {
             // Serialize persistence with the in-memory state change. The router can call this
             // concurrently with another update or a disconnect. Do not await after writing the
@@ -352,6 +521,80 @@ impl RcsHandle {
             // Credentials, capability cache, then status: same order as clear_credentials.
             let mut cache = self.cap_cache.write().await;
             let mut st = self.status.write().await;
+            if let Some(prev) = current.as_ref() {
+                // The phone only sends the provisioned config. Keep bridge-local registration
+                // state across identical or renewing pushes for the same line. A bridge-refreshed
+                // phone token outranks a stale token carried by an older phone config even when
+                // the provisioned renewal token changes.
+                if prev.msisdn == new_creds.msisdn && prev.tachyon_url == new_creds.tachyon_url {
+                    let incoming_rejected = new_creds.phone_auth_token_b64.is_some()
+                        && new_creds.phone_auth_token_b64.as_deref()
+                            == prev.phone_token_rejected_b64.as_deref();
+                    if incoming_rejected {
+                        // The phone still carries the token the server just rejected. Keep it out
+                        // of active state but retain the identity keys so RegisterRefresh can run.
+                        new_creds.phone_auth_token_b64 = None;
+                        new_creds.phone_token_expires_ms = 0;
+                        if prev.pub_key_b64.is_some() {
+                            new_creds.reg_id = prev.reg_id.clone();
+                            new_creds.pub_key_b64 = prev.pub_key_b64.clone();
+                            new_creds.priv_key_b64 = prev.priv_key_b64.clone();
+                            new_creds.phone_key_type = prev.phone_key_type;
+                            if prev.phone_server_registration_id_b64.is_some() {
+                                new_creds.phone_server_registration_id_b64 =
+                                    prev.phone_server_registration_id_b64.clone();
+                            }
+                            if prev.phone_registration_properties_b64.is_some() {
+                                new_creds.phone_registration_properties_b64 =
+                                    prev.phone_registration_properties_b64.clone();
+                            }
+                        }
+                    }
+                    let prev_phone_newer = prev.phone_auth_token_b64.is_some()
+                        && (new_creds.phone_auth_token_b64.is_none()
+                            || prev.phone_token_expires_ms > new_creds.phone_token_expires_ms);
+                    if prev_phone_newer {
+                        new_creds.phone_auth_token_b64 = prev.phone_auth_token_b64.clone();
+                        new_creds.phone_token_expires_ms = prev.phone_token_expires_ms;
+                        new_creds.reg_id = prev.reg_id.clone();
+                        new_creds.pub_key_b64 = prev.pub_key_b64.clone();
+                        new_creds.priv_key_b64 = prev.priv_key_b64.clone();
+                        new_creds.phone_key_type = prev.phone_key_type;
+                        new_creds.phone_server_registration_id_b64 =
+                            prev.phone_server_registration_id_b64.clone();
+                        new_creds.phone_registration_properties_b64 =
+                            prev.phone_registration_properties_b64.clone();
+                    } else if prev.prov_auth_token_b64 == new_creds.prov_auth_token_b64
+                        && !incoming_rejected
+                    {
+                        if new_creds.reg_id.is_none() {
+                            new_creds.reg_id = prev.reg_id.clone();
+                        }
+                        if new_creds.pub_key_b64.is_none() {
+                            new_creds.pub_key_b64 = prev.pub_key_b64.clone();
+                        }
+                        if new_creds.priv_key_b64.is_none() {
+                            new_creds.priv_key_b64 = prev.priv_key_b64.clone();
+                        }
+                        if new_creds.phone_key_type == 0 {
+                            new_creds.phone_key_type = prev.phone_key_type;
+                        }
+                        if new_creds.phone_server_registration_id_b64.is_none() {
+                            new_creds.phone_server_registration_id_b64 =
+                                prev.phone_server_registration_id_b64.clone();
+                        }
+                        if new_creds.phone_registration_properties_b64.is_none() {
+                            new_creds.phone_registration_properties_b64 =
+                                prev.phone_registration_properties_b64.clone();
+                        }
+                    }
+                    if new_creds.phone_auth_token_b64.is_none() {
+                        new_creds.phone_token_rejected_b64 = prev.phone_token_rejected_b64.clone();
+                    } else if new_creds.phone_auth_token_b64 != prev.phone_token_rejected_b64 {
+                        new_creds.phone_token_rejected_b64 = None;
+                    }
+                }
+            }
             if current.as_ref() == Some(&new_creds) {
                 // Phones resend on reconnect. An identical replay must not restart a live stream.
                 return Ok(st.clone());
@@ -376,6 +619,7 @@ impl RcsHandle {
                 (REG_STATE_OK, "Credentials updated; connecting...".into())
             };
             *current = Some(new_creds);
+            self.last_phone_refresh_attempt_ms.store(0, Ordering::SeqCst);
             let _ = self.reload_tx.try_send(());
         }
         let snap = self.status().await;
@@ -880,12 +1124,7 @@ impl RcsHandle {
         text: &str,
         attachments: &[OutAttachment],
     ) -> Result<(String, Option<String>)> {
-        let creds = self
-            .creds
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("RCS not configured"))?;
+        let creds = self.read_creds_for_send().await?;
         if creds.is_expired() {
             bail!("RCS credentials expired");
         }
@@ -1091,12 +1330,7 @@ impl RcsHandle {
         emoji: Option<&str>,
         enable: bool,
     ) -> Result<String> {
-        let creds = self
-            .creds
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("RCS not configured"))?;
+        let creds = self.read_creds_for_send().await?;
         let tok = creds.active_auth_token()?;
         let (host, port) = creds.host_and_port()?;
         let self_id = TachyonId::phone(&creds.msisdn);
@@ -1139,12 +1373,7 @@ impl RcsHandle {
         target_id: &str,
         new_text: &str,
     ) -> Result<String> {
-        let creds = self
-            .creds
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("RCS not configured"))?;
+        let creds = self.read_creds_for_send().await?;
         let tok = creds.active_auth_token()?;
         let (host, port) = creds.host_and_port()?;
         let self_id = TachyonId::phone(&creds.msisdn);
@@ -1186,12 +1415,7 @@ impl RcsHandle {
         sender_guid: Option<&str>,
         target_id: &str,
     ) -> Result<String> {
-        let creds = self
-            .creds
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("RCS not configured"))?;
+        let creds = self.read_creds_for_send().await?;
         let tok = creds.active_auth_token()?;
         let (host, port) = creds.host_and_port()?;
         let self_id = TachyonId::phone(&creds.msisdn);
@@ -1262,11 +1486,17 @@ impl RcsHandle {
         } else if err_str.contains("NEEDS_TACHYGRAM_REGISTER")
             || err_str.contains("REGISTRATION_UNAUTHENTICATED")
         {
+            let updated = self.invalidate_phone_token(creds).await;
+            let expected = updated.as_ref().unwrap_or(creds);
+            if updated.is_some() {
+                self.last_phone_refresh_attempt_ms.store(0, Ordering::SeqCst);
+            }
+            let _ = self.reload_tx.try_send(());
             self.set_status_for(
-                Some(creds),
+                Some(expected),
                 false,
                 REG_STATE_NEEDS_PHONE,
-                "RCS registration expired or needs refresh on phone",
+                "RCS phone registration needs renewal",
             )
             .await;
         }
@@ -2001,7 +2231,7 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
     let mut backoff = Duration::from_secs(2);
     loop {
         let maybe_creds = handle.creds.read().await.clone();
-        let Some(creds) = maybe_creds else {
+        let Some(mut creds) = maybe_creds else {
             handle
                 .set_status_for(None, false, REG_STATE_NEEDS_PHONE, "Waiting for RCS credentials")
                 .await;
@@ -2036,6 +2266,24 @@ pub async fn run_rcs(handle: RcsHandle, mut reload_rx: mpsc::Receiver<()>) -> Re
                 continue;
             }
         };
+        let phone_token_fresh = creds
+            .phone_auth_token_b64
+            .as_ref()
+            .is_some_and(|t| !t.trim().is_empty())
+            && creds.phone_token_expires_ms > now_epoch_ms().saturating_add(5 * 60_000);
+        let has_identity_keys = creds.priv_key_b64.as_deref().is_some_and(|s| !s.trim().is_empty())
+            && creds.pub_key_b64.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if !phone_token_fresh && has_identity_keys && handle.claim_phone_refresh() {
+            match handle.try_refresh_phone_token(&creds).await {
+                Ok(Some(updated)) => creds = updated,
+                Ok(None) => continue,
+                Err(e) => warn!(
+                    "[rcs] phone registration refresh for {} failed: {:#}",
+                    redact_phone(&creds.msisdn),
+                    e
+                ),
+            }
+        }
         let tok = match creds.active_auth_token() {
             Ok(t) => t,
             Err(e) => {
